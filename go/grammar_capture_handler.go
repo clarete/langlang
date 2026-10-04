@@ -8,19 +8,13 @@ func AddCaptures(n AstNode, cfg *Config) (*GrammarNode, error) {
 		return nil, fmt.Errorf("grammar expected, but got %#v", n)
 	}
 	var (
-		rg       = newRuleGraph(grammar)
-		recovery = rg.LabelTargets()
-		spacing  = rg.SpacingClosure()
-		enabled  = cfg.GetBool("grammar.capture_spaces")
-		defs     = make([]*DefinitionNode, 0, len(grammar.Definitions))
+		rg      = newRuleGraph(grammar)
+		spacing = rg.SpacingClosure()
+		enabled = cfg.GetBool("grammar.capture_spaces")
+		defs    = make([]*DefinitionNode, 0, len(grammar.Definitions))
 	)
 	for _, def := range grammar.Definitions {
 		if _, skip := spacing[def.Name]; skip && !enabled {
-			defs = append(defs, def)
-			continue
-		}
-
-		if _, isRecovery := recovery[def.Name]; !isRecovery && isZeroWidth(def.Expr) {
 			defs = append(defs, def)
 			continue
 		}

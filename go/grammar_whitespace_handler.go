@@ -36,6 +36,9 @@ func (wi *whitespaceInjector) Run(n *GrammarNode) *GrammarNode {
 
 func (wi *whitespaceInjector) expandExpr(n AstNode, consumeFirst bool) AstNode {
 	switch node := n.(type) {
+	case *ListNode:
+		return NewListNode(wi.expandExpr(node.Expr, consumeFirst), node.SourceLocation())
+
 	case *LexNode:
 		wi.lexLevel++
 		expr := wi.expandExpr(node.Expr, true)
@@ -52,11 +55,13 @@ func (wi *whitespaceInjector) expandExpr(n AstNode, consumeFirst bool) AstNode {
 
 			_, isLexNode := item.(*LexNode)
 			_, isSeqNode := item.(*SequenceNode)
+			_, isListNode := item.(*ListNode)
 			_, isZeroOrMore := item.(*ZeroOrMoreNode)
 			_, isOneOrMore := item.(*OneOrMoreNode)
 
 			skip := !consumeFirst && i == 0 || (isLexNode ||
 				isSeqNode ||
+				isListNode ||
 				isSpacingNode ||
 				isZeroOrMore ||
 				isOneOrMore)

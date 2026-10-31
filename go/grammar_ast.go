@@ -522,6 +522,30 @@ func (n SequenceNode) Equal(o AstNode) bool {
 	}
 }
 
+// Node Type: List
+
+type ListNode struct {
+	src  SourceLocation
+	Expr AstNode
+}
+
+func NewListNode(expr AstNode, s SourceLocation) *ListNode {
+	return &ListNode{src: s, Expr: expr}
+}
+
+func (n ListNode) SourceLocation() SourceLocation { return n.src }
+func (n ListNode) Accept(v AstNodeVisitor) error  { return v.VisitListNode(&n) }
+func (n ListNode) String() string                 { return fmt.Sprintf("{ %s }", n.Expr.String()) }
+func (n ListNode) PrettyString() string           { return ppAstNode(&n, formatNodePlain) }
+func (n ListNode) HighlightPrettyString() string  { return ppAstNode(&n, formatNodeThemed) }
+
+func (n ListNode) Equal(o AstNode) bool {
+	if other, ok := o.(*ListNode); ok {
+		return n.Expr.Equal(other.Expr)
+	}
+	return false
+}
+
 // Node Type: Choice
 
 type ChoiceNode struct {

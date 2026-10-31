@@ -201,6 +201,16 @@ func (gp *grammarPrinter) VisitNotNode(n *NotNode) error {
 	return nil
 }
 
+func (gp *grammarPrinter) VisitListNode(n *ListNode) error {
+	gp.writeOperator("List")
+	gp.writeSpanl(n)
+	gp.pwrite("└── ")
+	gp.indent("    ")
+	n.Expr.Accept(gp)
+	gp.unindent()
+	return nil
+}
+
 func (gp *grammarPrinter) VisitLexNode(n *LexNode) error {
 	gp.writeOperator("Lex")
 	gp.writeSpanl(n)

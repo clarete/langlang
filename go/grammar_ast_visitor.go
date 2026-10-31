@@ -8,6 +8,7 @@ type AstNodeVisitor interface {
 	VisitDefinitionNode(*DefinitionNode) error
 	VisitCaptureNode(*CaptureNode) error
 	VisitSequenceNode(*SequenceNode) error
+	VisitListNode(*ListNode) error
 	VisitOneOrMoreNode(*OneOrMoreNode) error
 	VisitZeroOrMoreNode(*ZeroOrMoreNode) error
 	VisitOptionalNode(*OptionalNode) error
@@ -112,6 +113,9 @@ func inspect(node AstNode, f func(AstNode) bool, visited map[AstNode]bool) {
 		inspect(n.Expr, f, visited)
 
 	case *NotNode:
+		inspect(n.Expr, f, visited)
+
+	case *ListNode:
 		inspect(n.Expr, f, visited)
 
 	case *LexNode:

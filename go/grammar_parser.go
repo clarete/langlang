@@ -280,6 +280,7 @@ func (p *GrammarParser) ParsePrimary() (AstNode, error) {
 	return Choice(p, []ParserFn[AstNode]{
 		func(p Backtrackable) (AstNode, error) { return p.(*GrammarParser).ParseIdentifier() },
 		func(p Backtrackable) (AstNode, error) { return p.(*GrammarParser).ParseParenExpression() },
+		func(p Backtrackable) (AstNode, error) { return p.(*GrammarParser).ParseList() },
 		func(p Backtrackable) (AstNode, error) { return p.(*GrammarParser).ParseLiteral() },
 		func(p Backtrackable) (AstNode, error) { return p.(*GrammarParser).ParseClass() },
 		func(p Backtrackable) (AstNode, error) { return p.(*GrammarParser).ParseDot() },
@@ -358,6 +359,23 @@ func (p *GrammarParser) ParseParenExpression() (AstNode, error) {
 	}
 
 	return expr, nil
+}
+
+func (p *GrammarParser) ParseList() (AstNode, error) {
+	p.ParseSpacing()
+	start := p.Location()
+	if _, err := p.ExpectRune('{'); err != nil {
+		return nil, err
+	}
+	expr, err := p.ParseExpression()
+	if err != nil {
+		return nil, err
+	}
+	p.ParseSpacing()
+	if _, err := p.ExpectRune('}'); err != nil {
+		return nil, err
+	}
+	return NewListNode(expr, p.newSrcLocFrom(start)), nil
 }
 
 // GR: Class <- '[' (!']' Range)* ']'

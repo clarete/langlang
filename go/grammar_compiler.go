@@ -395,6 +395,10 @@ func (c *compiler) VisitNotNode(node *NotNode) error {
 	return nil
 }
 
+func (c *compiler) VisitListNode(node *ListNode) error {
+	return fmt.Errorf("list captures are not supported yet")
+}
+
 func (c *compiler) VisitLexNode(node *LexNode) error {
 	return node.Expr.Accept(c)
 }

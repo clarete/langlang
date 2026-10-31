@@ -265,6 +265,8 @@ func collectLeftCalls(node AstNode, g *GrammarNode, nullableSet map[string]struc
 		if id, ok := n.Expr.(*IdentifierNode); ok {
 			*calls = append(*calls, id.Value)
 		}
+	case *ListNode:
+		collectLeftCalls(n.Expr, g, nullableSet, calls)
 	case *LexNode:
 		collectLeftCalls(n.Expr, g, nullableSet, calls)
 	case *CaptureNode:
@@ -357,6 +359,8 @@ func isNullableWithSet(node AstNode, nullableSet map[string]struct{}) bool {
 	case *ChoiceNode:
 		// Choice is nullable if ANY alternative is nullable
 		return isNullableWithSet(n.Left, nullableSet) || isNullableWithSet(n.Right, nullableSet)
+	case *ListNode:
+		return isNullableWithSet(n.Expr, nullableSet)
 	case *LexNode:
 		return isNullableWithSet(n.Expr, nullableSet)
 	case *CaptureNode:
@@ -444,6 +448,8 @@ func alwaysSucceeds(node AstNode, asSet map[string]struct{}) bool {
 		return true
 	case *ChoiceNode:
 		return alwaysSucceeds(n.Left, asSet) || alwaysSucceeds(n.Right, asSet)
+	case *ListNode:
+		return alwaysSucceeds(n.Expr, asSet)
 	case *LexNode:
 		return alwaysSucceeds(n.Expr, asSet)
 	case *CaptureNode:
@@ -583,6 +589,8 @@ func flattenChoices(node AstNode) []AstNode {
 			flatten(x.Right)
 		case *CaptureNode:
 			flatten(x.Expr)
+		case *ListNode:
+			flatten(x.Expr)
 		case *LexNode:
 			flatten(x.Expr)
 		default:
@@ -602,6 +610,8 @@ func getFirstExpr(node AstNode) AstNode {
 			return getFirstExpr(n.Items[0])
 		}
 		return nil
+	case *ListNode:
+		return getFirstExpr(n.Expr)
 	case *LexNode:
 		return getFirstExpr(n.Expr)
 	case *CaptureNode:

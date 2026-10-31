@@ -143,6 +143,9 @@ func addCharset(expr AstNode) (AstNode, error) {
 		child, err := addCharset(e.Expr)
 		return NewOneOrMoreNode(child, e.SourceLocation()), err
 
+	case *ListNode:
+		e.Expr, err = addCharset(e.Expr)
+
 	case *LexNode:
 		child, err := addCharset(e.Expr)
 		return NewLexNode(child, e.SourceLocation()), err

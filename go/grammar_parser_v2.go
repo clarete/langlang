@@ -476,6 +476,8 @@ func (p *GrammarParserV2) parsePrimary(id NodeID) (AstNode, error) {
 			return p.parseLiteral(childID)
 		case "Class":
 			return p.parseClass(childID)
+		case "List":
+			return p.parseList(childID)
 		case "Any":
 			return NewAnyNode(p.sloc(childID)), nil
 		}
@@ -483,6 +485,25 @@ func (p *GrammarParserV2) parsePrimary(id NodeID) (AstNode, error) {
 		return nil, fmt.Errorf("unknown node type for parsePrimary: %v", childType)
 	}
 	panic("unreachable")
+}
+
+func (p *GrammarParserV2) parseList(id NodeID) (*ListNode, error) {
+	child, ok := p.tree.Child(id)
+	if !ok {
+		return nil, errors.New("parseList: no child node found")
+	}
+	items := p.tree.Children(child)
+	if len(items) == 2 {
+		loc := p.sloc(id)
+		loc.Span.Start = p.tree.Span(items[0]).End
+		loc.Span.End = p.tree.Span(items[1]).Start
+		return NewListNode(NewSequenceNode(nil, loc), p.sloc(id)), nil
+	}
+	expr, err := p.parseExpression(items[1])
+	if err != nil {
+		return nil, err
+	}
+	return NewListNode(expr, p.sloc(id)), nil
 }
 
 func (p *GrammarParserV2) parseLiteral(id NodeID) (*LiteralNode, error) {

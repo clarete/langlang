@@ -33,6 +33,8 @@ func isSyntactic(expr AstNode, isCapture bool) bool {
 	case *OptionalNode:
 		return isSyntactic(e.Expr, isCapture)
 
+	case *ListNode:
+		return isSyntactic(e.Expr, isCapture)
 	case *LexNode:
 		return isSyntactic(e.Expr, isCapture)
 
@@ -102,6 +104,8 @@ func isZeroWidth(expr AstNode) bool {
 	case *ZeroOrMoreNode:
 		return isZeroWidth(e.Expr)
 	case *OneOrMoreNode:
+		return isZeroWidth(e.Expr)
+	case *ListNode:
 		return isZeroWidth(e.Expr)
 	case *LexNode:
 		return isZeroWidth(e.Expr)

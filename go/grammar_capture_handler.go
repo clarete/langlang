@@ -101,6 +101,9 @@ func addUnamedCaptures(expr AstNode) AstNode {
 	case *OneOrMoreNode:
 		return NewOneOrMoreNode(addUnamedCaptures(e.Expr), e.SourceLocation())
 
+	case *ListNode:
+		e.Expr = addUnamedCaptures(e.Expr)
+
 	case *LexNode:
 		return NewLexNode(addUnamedCaptures(e.Expr), e.SourceLocation())
 

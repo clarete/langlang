@@ -102,17 +102,15 @@ func (e *expectedInfo) clear() {
 }
 
 type virtualMachine struct {
-	ffp            int
-	ffpPC          int // bytecode PC at furthest failure point
-	stack          *stack
-	bytecode       *Bytecode
-	predicate      bool
-	expected       *expectedInfo
-	showFails      bool
-	errLabels      map[int]int
-	capOffsetId    int
-	capOffsetStart int
-	lrmemo         map[lrMemoKey]*lrMemoEntry
+	ffp       int
+	ffpPC     int // bytecode PC at furthest failure point
+	stack     *stack
+	bytecode  *Bytecode
+	predicate bool
+	expected  *expectedInfo
+	showFails bool
+	errLabels map[int]int
+	lrmemo    map[lrMemoKey]*lrMemoEntry
 }
 
 // NOTE: changing the order of these variants will break Bytecode ABI
@@ -234,9 +232,8 @@ const (
 
 func NewVirtualMachine(bytecode *Bytecode) *virtualMachine {
 	tr := &tree{
-		nodes:       make([]node, 0, 256),
-		children:    make([]NodeID, 0, 512),
-		childRanges: make([]struct{ start, end int32 }, 0, 256),
+		nodes:    make([]node, 0, 256),
+		children: make([]NodeID, 0, 512),
 	}
 	stk := &stack{
 		frames:    make([]frame, 0, 256),
@@ -264,6 +261,7 @@ func (vm *virtualMachine) SetShowFails(showFails bool) {
 
 func (vm *virtualMachine) SetLabelMessages(labels map[int]int) {
 	vm.errLabels = labels
+	vm.stack.tree.bindStrings(vm.bytecode.strs)
 }
 
 func (vm *virtualMachine) SourceMap() *SourceMap {
@@ -508,58 +506,64 @@ code:
 			f := stack.pop()
 			nodes := stack.frameNodes(&f)
 			stack.truncateArena(f.nodesStart)
-			vm.newNode(cursor, f, nodes)
+			var id NodeID
+			if f.capId == 0 {
+				id = stack.tree.AddSequence(nodes, f.cursor, cursor)
+			} else if vm.bytecode.rxbs.Has(int(f.capId)) {
+				msgID, ok := vm.errLabels[int(f.capId)]
+				if !ok {
+					msgID = int(f.capId)
+				}
+				id = stack.tree.AddError(int32(f.capId), int32(msgID), nodes, f.cursor, cursor)
+			} else {
+				id = stack.tree.AddNode(int32(f.capId), nodes, f.cursor, cursor)
+			}
+			stack.capture(id)
 			pc += opCapEndSizeInBytes
 
 		case opCapTerm:
 			offset := int(decodeU16(code, pc+1))
-			if offset > 0 {
-				begin := cursor - offset
-				nodeID := stack.tree.AddString(begin, cursor)
-				stack.capture(nodeID)
-			}
+			begin := cursor - offset
+			nodeID := stack.tree.AddString(begin, cursor)
+			stack.capture(nodeID)
 			pc += opCapTermSizeInBytes
 
 		case opCapNonTerm:
 			id := int(decodeU16(code, pc+1))
 			offset := int(decodeU16(code, pc+3))
-			if offset > 0 {
-				begin := cursor - offset
-				named := stack.tree.AddNamedString(int32(id), begin, cursor)
-				stack.capture(named)
-			}
+			begin := cursor - offset
+			named := stack.tree.AddNamedString(int32(id), begin, cursor)
+			stack.capture(named)
 			pc += opCapNonTermSizeInBytes
 
 		case opCapTermBeginOffset:
-			vm.capOffsetId = -1
-			vm.capOffsetStart = cursor
+			stack.push(vm.mkCaptureFrame(0, cursor))
 			pc += opCapTermBeginOffsetSizeInBytes
 
 		case opCapNonTermBeginOffset:
-			vm.capOffsetId = int(decodeU16(code, pc+1))
-			vm.capOffsetStart = cursor
+			id := int(decodeU16(code, pc+1))
+			stack.push(vm.mkCaptureFrame(id, cursor))
 			pc += opCapNonTermBeginOffsetSizeInBytes
 
 		case opCapEndOffset:
-			offset := cursor - vm.capOffsetStart
-			pc += opCapEndOffsetSizeInBytes
-			if offset > 0 {
-				begin := cursor - offset
-				if vm.capOffsetId < 0 {
-					nodeID := stack.tree.AddString(begin, cursor)
-					stack.capture(nodeID)
-				} else {
-					named := stack.tree.AddNamedString(int32(vm.capOffsetId), begin, cursor)
-					stack.capture(named)
-				}
+			f := stack.pop()
+			stack.truncateArena(f.nodesStart)
+			if f.capId == 0 {
+				id := stack.tree.AddString(f.cursor, cursor)
+				stack.capture(id)
+			} else {
+				id := stack.tree.AddNamedString(int32(f.capId), f.cursor, cursor)
+				stack.capture(id)
 			}
+			pc += opCapEndOffsetSizeInBytes
 
 		case opCapCommit:
 			stack.popAndCapture()
 			pc = int(decodeU16(code, pc+1))
 
 		case opCapBackCommit:
-			f := stack.popAndCapture()
+			f := stack.pop()
+			stack.truncateArena(f.nodesStart)
 			cursor = f.cursor
 			pc = int(decodeU16(code, pc+1))
 
@@ -806,75 +810,6 @@ func (vm *virtualMachine) mkCaptureFrame(id, cursor int) frame {
 
 func (vm *virtualMachine) mkCallFrame(pc int) frame {
 	return frame{t: frameType_Call, pc: uint32(pc)}
-}
-
-// Node Capture Helpers
-
-func (vm *virtualMachine) newNode(cursor int, f frame, nodes []NodeID) {
-	var (
-		nodeID  NodeID
-		hasNode = false
-		isrxp   = vm.bytecode.rxbs.Has(int(f.capId))
-		capId   = int32(f.capId)
-		start   = f.cursor
-		end     = cursor
-	)
-	switch len(nodes) {
-	case 0:
-		if cursor-f.cursor > 0 {
-			nodeID = vm.stack.tree.AddString(start, end)
-			hasNode = true
-		} else if !isrxp {
-			// Only return early if this is NOT an error recovery expression
-			// Error recovery expressions need to create Error nodes even when empty
-			return
-		}
-		// If isrxp and nothing captured, hasNode remains false
-	case 1:
-		nodeID = nodes[0]
-		hasNode = true
-	default:
-		nodeID = vm.stack.tree.AddSequence(nodes, start, end)
-		hasNode = true
-	}
-
-	// This is a capture of an error recovery expression, so we
-	// need to wrap the captured node (even if it is invalid) around
-	// an Error.
-	if isrxp {
-		msgID, ok := vm.errLabels[int(f.capId)]
-		if !ok {
-			msgID = int(f.capId)
-		}
-		var errNode NodeID
-		if hasNode {
-			errNode = vm.stack.tree.AddErrorWithChild(capId, int32(msgID), nodeID, start, end)
-		} else {
-			errNode = vm.stack.tree.AddError(capId, int32(msgID), start, end)
-		}
-		vm.stack.capture(errNode)
-		return
-	}
-
-	// If nothing has been captured up until now, it means that
-	// it's a leaf node in the syntax tree, and the cursor didn't
-	// move, so we can bail earlier.
-	if !hasNode {
-		return
-	}
-
-	// if the capture ID is empty, it means that it is an inner
-	// expression capture.
-	if f.capId == 0 {
-		vm.stack.capture(nodeID)
-		return
-	}
-
-	// This is a named capture.  The `AddCaptures` step of the
-	// Grammar Compiler wraps the expression within `Definition`
-	// nodes with `Capture` nodes named after the definition.
-	named := vm.stack.tree.AddNode(capId, nodeID, start, end)
-	vm.stack.capture(named)
 }
 
 // Error Handling Helpers

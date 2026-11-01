@@ -609,13 +609,14 @@ func (n CaptureNode) Equal(o AstNode) bool {
 // Node Type: Definition
 
 type DefinitionNode struct {
-	src  SourceLocation
-	Name string
-	Expr AstNode
+	src          SourceLocation
+	Name         string
+	Expr         AstNode
+	CaptureClass CaptureClass
 }
 
 func NewDefinitionNode(name string, expr AstNode, s SourceLocation) *DefinitionNode {
-	n := &DefinitionNode{Name: name, Expr: expr}
+	n := &DefinitionNode{Name: name, Expr: expr, CaptureClass: classifyCapture(expr)}
 	n.src = s
 	return n
 }
@@ -636,7 +637,7 @@ func (n DefinitionNode) Equal(o AstNode) bool {
 }
 
 func (n *DefinitionNode) withExpr(expr AstNode) *DefinitionNode {
-	return &DefinitionNode{src: n.src, Name: n.Name, Expr: expr}
+	return &DefinitionNode{src: n.src, Name: n.Name, Expr: expr, CaptureClass: n.CaptureClass}
 }
 
 // Node Type: Import

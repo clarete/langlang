@@ -94,7 +94,7 @@ func newCompiler(config *Config) *compiler {
 		identifiers:      map[int]int{},
 		definitionLabels: map[int]ILabel{},
 		openAddrs:        map[int]int{},
-		stringsMap:       map[string]int{},
+		stringsMap:       map[string]int{"": 0},
 		strings:          []string{""}, // Reserve index 0 for "no name" sentinel
 		errorLabelIDs:    map[int]struct{}{},
 		recovery:         map[int]recoveryEntry{},
@@ -209,40 +209,45 @@ func (c *compiler) VisitCaptureNode(node *CaptureNode) error {
 	c.pushSrc(node.SourceLocation())
 	defer c.popSrc()
 	id := c.intern(node.Name)
-
-	if sz, ok := c.capExprSize(node.Expr); ok {
-		if err := node.Expr.Accept(c); err != nil {
-			return err
-		}
-
-		if node.Name == "" {
-			c.emit(ICapTerm{Offset: sz, sl: c.currentSrc()})
-			return nil
-		}
-
-		c.emit(ICapNonTerm{ID: id, Offset: sz, sl: c.currentSrc()})
-		return nil
+	if node.Name == "" {
+		return c.emitTextCapture(id, node.Expr)
 	}
-	if c.shouldUseCapOffset(node) {
-		if node.Name == "" {
-			c.emit(ICapTermBeginOffset{sl: c.currentSrc()})
-		} else {
-			c.emit(ICapNonTermBeginOffset{ID: id, sl: c.currentSrc()})
-		}
-		if err := node.Expr.Accept(c); err != nil {
-			return err
-		}
-		c.emit(ICapEndOffset{sl: c.currentSrc()})
-		return nil
+	// Fuse a named node and its single text capture. Recovery rules
+	// still need the outer capture to construct an error value.
+	_, isRecovery := c.errorLabelIDs[id]
+	if text, ok := node.Expr.(*CaptureNode); ok && text.Name == "" && !isRecovery {
+		return c.emitTextCapture(id, text.Expr)
 	}
 
 	c.emit(ICapBegin{ID: id, sl: c.currentSrc()})
-
 	if err := node.Expr.Accept(c); err != nil {
 		return err
 	}
-
 	c.emit(ICapEnd{sl: c.currentSrc()})
+	return nil
+}
+
+func (c *compiler) emitTextCapture(id int, expr AstNode) error {
+	if sz, ok := c.capExprSize(expr); ok {
+		if err := expr.Accept(c); err != nil {
+			return err
+		}
+		if id == 0 {
+			c.emit(ICapTerm{Offset: sz, sl: c.currentSrc()})
+		} else {
+			c.emit(ICapNonTerm{ID: id, Offset: sz, sl: c.currentSrc()})
+		}
+		return nil
+	}
+	if id == 0 {
+		c.emit(ICapTermBeginOffset{sl: c.currentSrc()})
+	} else {
+		c.emit(ICapNonTermBeginOffset{ID: id, sl: c.currentSrc()})
+	}
+	if err := expr.Accept(c); err != nil {
+		return err
+	}
+	c.emit(ICapEndOffset{sl: c.currentSrc()})
 	return nil
 }
 
@@ -396,7 +401,17 @@ func (c *compiler) VisitNotNode(node *NotNode) error {
 }
 
 func (c *compiler) VisitListNode(node *ListNode) error {
-	return fmt.Errorf("list captures are not supported yet")
+	if !c.shouldCapture() {
+		return node.Expr.Accept(c)
+	}
+	c.pushSrc(node.SourceLocation())
+	defer c.popSrc()
+	c.emit(ICapBegin{ID: 0, sl: c.currentSrc()})
+	if err := node.Expr.Accept(c); err != nil {
+		return err
+	}
+	c.emit(ICapEnd{sl: c.currentSrc()})
+	return nil
 }
 
 func (c *compiler) VisitLexNode(node *LexNode) error {
@@ -612,7 +627,8 @@ func (c *compiler) emitCommit(label ILabel) {
 }
 
 func (c *compiler) emitBackCommit(label ILabel) {
-	if c.shouldCapture() {
+	// Discard temporary captures produced by called rules inside the predicate.
+	if c.config.GetBool("grammar.captures") {
 		c.emit(ICapBackCommit{Label: label, sl: c.currentSrc()})
 	} else {
 		c.emit(IBackCommit{Label: label, sl: c.currentSrc()})
@@ -743,32 +759,6 @@ func (c *compiler) isDefLeftRecursive(name string) (bool, error) {
 // getDefSize returns the compiled size of a definition using the query system.
 func (c *compiler) getDefSize(def *DefinitionNode) (int, error) {
 	return Get(c.db, DefSizeQuery, DefKey{File: c.filePath, Name: def.Name})
-}
-
-func (c *compiler) shouldUseCapOffset(cap *CaptureNode) bool {
-	// Don't optimize if not syntactic
-	if !isSyntactic(cap.Expr, true) {
-		return false
-	}
-
-	// Don't optimize recovery expressions - they need special Error node wrapping
-	if cap.Name != "" {
-		id := c.intern(cap.Name)
-		if _, isRecovery := c.errorLabelIDs[id]; isRecovery {
-			return false
-		}
-	}
-
-	// Don't optimize if contains nested captures, labels, or identifiers
-	found := false
-	Inspect(cap.Expr, func(n AstNode) bool {
-		switch n.(type) {
-		case *CaptureNode, *LabeledNode, *IdentifierNode:
-			found = true
-		}
-		return true
-	})
-	return !found
 }
 
 func (c *compiler) capExprSize(node AstNode) (int, bool) {

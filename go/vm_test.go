@@ -9,13 +9,16 @@ import (
 )
 
 type vmTest struct {
-	Name           string
-	Grammar        string
-	Input          string
-	ErrLabels      map[string]string
-	ExpectedAST    string
-	ExpectedError  string
-	ExpectedCursor int
+	Name            string
+	Grammar         string
+	Input           string
+	ErrLabels       map[string]string
+	ExpectedAST     string
+	ExpectedError   string
+	ExpectedCursor  int
+	DisableCaptures bool
+	DisableInlining bool
+	CaptureSpaces   bool
 }
 
 func TestVM(t *testing.T) {
@@ -65,9 +68,13 @@ A <- 'a'
 B <- 'b'`,
 			Input:          "a ",
 			ExpectedCursor: 1,
+			CaptureSpaces:  true,
 			ExpectedAST: `G (1..2)
-└── A (1..2)
-    └── "a" (1..2)`,
+├── Spacing (1)
+│   └── "" (1)
+├── A (1..2)
+│   └── "a" (1..2)
+└── Sequence<0> (2)`,
 		},
 		{
 			Name: "Present optional consumes spacing",
@@ -76,14 +83,18 @@ A <- 'a'
 B <- 'b'`,
 			Input:          "a b",
 			ExpectedCursor: 3,
+			CaptureSpaces:  true,
 			ExpectedAST: `G (1..4)
-└── Sequence<3> (1..4)
-    ├── A (1..2)
-    │   └── "a" (1..2)
-    ├── Spacing (2..3)
-    │   └── " " (2..3)
-    └── B (3..4)
-        └── "b" (3..4)`,
+├── Spacing (1)
+│   └── "" (1)
+├── A (1..2)
+│   └── "a" (1..2)
+└── Sequence<1> (2..4)
+    └── Sequence<2> (2..4)
+        ├── Spacing (2..3)
+        │   └── " " (2..3)
+        └── B (3..4)
+            └── "b" (3..4)`,
 		},
 		{
 			Name: "Absent terminal optional leaves explicit spacing",
@@ -91,12 +102,15 @@ B <- 'b'`,
 A <- 'a'`,
 			Input:          "a c",
 			ExpectedCursor: 3,
+			CaptureSpaces:  true,
 			ExpectedAST: `G (1..4)
-└── Sequence<3> (1..4)
-    ├── A (1..2)
-    │   └── "a" (1..2)
-    ├── " " (2..3)
-    └── "c" (3..4)`,
+├── Spacing (1)
+│   └── "" (1)
+├── A (1..2)
+│   └── "a" (1..2)
+├── Sequence<0> (2)
+├── " " (2..3)
+└── "c" (3..4)`,
 		},
 		{
 			Name: "Present terminal optional consumes spacing",
@@ -104,13 +118,17 @@ A <- 'a'`,
 A <- 'a'`,
 			Input:          "a b",
 			ExpectedCursor: 3,
+			CaptureSpaces:  true,
 			ExpectedAST: `G (1..4)
-└── Sequence<3> (1..4)
-    ├── A (1..2)
-    │   └── "a" (1..2)
-    ├── Spacing (2..3)
-    │   └── " " (2..3)
-    └── "b" (3..4)`,
+├── Spacing (1)
+│   └── "" (1)
+├── A (1..2)
+│   └── "a" (1..2)
+└── Sequence<1> (2..4)
+    └── Sequence<2> (2..4)
+        ├── Spacing (2..3)
+        │   └── " " (2..3)
+        └── "b" (3..4)`,
 		},
 		{
 			Name: "Failed optional sequence discards spacing and captures",
@@ -120,9 +138,13 @@ B <- 'b'
 C <- 'c'`,
 			Input:          "a b ",
 			ExpectedCursor: 1,
+			CaptureSpaces:  true,
 			ExpectedAST: `G (1..2)
-└── A (1..2)
-    └── "a" (1..2)`,
+├── Spacing (1)
+│   └── "" (1)
+├── A (1..2)
+│   └── "a" (1..2)
+└── Sequence<0> (2)`,
 		},
 		{
 			Name: "EOF consumes spacing after absent optional",
@@ -131,18 +153,22 @@ A <- 'a'
 B <- 'b'`,
 			Input:          "a ",
 			ExpectedCursor: 2,
+			CaptureSpaces:  true,
 			ExpectedAST: `G (1..3)
-└── Sequence<2> (1..3)
-    ├── A (1..2)
-    │   └── "a" (1..2)
-    └── Spacing (2..3)
-        └── " " (2..3)`,
+├── Spacing (1)
+│   └── "" (1)
+├── A (1..2)
+│   └── "a" (1..2)
+├── Sequence<0> (2)
+└── Spacing (2..3)
+    └── " " (2..3)`,
 		},
 		{
 			Name:           "Terminal-only optional keeps spacing policy",
 			Grammar:        `G <- 'a' 'b'?`,
 			Input:          "a ",
 			ExpectedCursor: 1,
+			CaptureSpaces:  true,
 			ExpectedAST: `G (1..2)
 └── "a" (1..2)`,
 		},
@@ -153,10 +179,247 @@ A <- 'a'
 B <- 'b'`,
 			Input:          "a ",
 			ExpectedCursor: 1,
+			CaptureSpaces:  true,
 			ExpectedAST: `G (1..2)
-└── A (1..2)
-    └── "a" (1..2)`,
+├── A (1..2)
+│   └── "a" (1..2)
+└── Sequence<0> (2)`,
 		},
+		{
+			Name:           "Unicode structural repetition slots",
+			Grammar:        "G <- { [λ🧠]+ }",
+			Input:          "λ🧠",
+			ExpectedCursor: 6,
+			ExpectedAST: `G (1..3)
+└── Sequence<1> (1..3)
+    └── Sequence<2> (1..3)
+        ├── "λ" (1..2)
+        └── "🧠" (2..3)`,
+		},
+		{
+			Name:           "Multi character literals are single repetition slots",
+			Grammar:        "G <- { ('ab' / 'c')* }",
+			Input:          "abc",
+			ExpectedCursor: 3,
+			ExpectedAST: `G (1..4)
+└── Sequence<1> (1..4)
+    └── Sequence<2> (1..4)
+        ├── "ab" (1..3)
+        └── "c" (3..4)`,
+		},
+		{
+			Name:           "Mixed terminal arity keeps singleton row wrapper",
+			Grammar:        "G <- { ('a' 'b' / 'a')* }",
+			Input:          "aba",
+			ExpectedCursor: 3,
+			ExpectedAST: `G (1..4)
+└── Sequence<1> (1..4)
+    └── Sequence<2> (1..4)
+        ├── Sequence<2> (1..3)
+        │   ├── "a" (1..2)
+        │   └── "b" (2..3)
+        └── Sequence<1> (3..4)
+            └── "a" (3..4)`,
+		},
+		{
+			Name:           "Optional empty body preserves occurrence",
+			Grammar:        "G <- ()?",
+			Input:          "",
+			ExpectedCursor: 0,
+			ExpectedAST: `G (1)
+└── Sequence<1> (1)
+    └── Sequence<0> (1)`,
+		},
+		{
+			Name:           "Labeled predicate optional preserves occurrence",
+			Grammar:        "G <- #(((&EOF)^Missing)?)\nMissing <- .",
+			Input:          "",
+			ExpectedCursor: 0,
+			ExpectedAST: `G (1)
+└── Sequence<1> (1)
+    └── Sequence<0> (1)`,
+		},
+		{
+			Name:           "Recovered error under predicate is discarded",
+			Grammar:        "G <- #(&(A^Missing) B)\nA <- 'a'\nB <- 'b'\nMissing <- 'b'",
+			Input:          "b",
+			ExpectedCursor: 1,
+			ExpectedAST: `G (1..2)
+└── B (1..2)
+    └── "b" (1..2)`,
+		},
+
+		{
+			Name:           "Consumed spacing does not invent a text child",
+			Grammar:        "G <- Spacing\nSpacing <- ' '*",
+			Input:          "  ",
+			ExpectedCursor: 2,
+			ExpectedAST:    `G (1..3)`,
+		},
+		{
+			Name:           "Consumed recovery spacing does not invent a text child",
+			Grammar:        "G <- #('a'^Missing)\nMissing <- Spacing\nSpacing <- ' '*",
+			Input:          "  ",
+			ExpectedCursor: 2,
+			ExpectedAST: `G (1..3)
+└── Error<Missing> (1..3)`,
+		},
+
+		{
+			Name:           "Empty named rule",
+			Grammar:        "G <-",
+			Input:          "",
+			ExpectedCursor: 0,
+			ExpectedAST:    `G (1)`,
+		},
+		{
+			Name:           "Predicate only named rule",
+			Grammar:        "G <- &EOF",
+			Input:          "",
+			ExpectedCursor: 0,
+			ExpectedAST:    `G (1)`,
+		},
+		{
+			Name:           "Named empty helper retained",
+			Grammar:        "G <- #(Empty)\nEmpty <-",
+			Input:          "",
+			ExpectedCursor: 0,
+			ExpectedAST: `G (1)
+└── Empty (1)`,
+		},
+		{
+			Name:           "Empty fixed text definition",
+			Grammar:        "G <- ''",
+			Input:          "",
+			ExpectedCursor: 0,
+			ExpectedAST: `G (1)
+└── "" (1)`,
+		},
+		{
+			Name:           "Empty variable text definition",
+			Grammar:        "G <- [a-z]*",
+			Input:          "",
+			ExpectedCursor: 0,
+			ExpectedAST: `G (1)
+└── "" (1)`,
+		},
+		{
+			Name:           "Empty neutral branch of text definition",
+			Grammar:        "G <- &EOF / 'a'",
+			Input:          "",
+			ExpectedCursor: 0,
+			ExpectedAST: `G (1)
+└── "" (1)`,
+		},
+		{
+			Name:           "Named siblings stay direct",
+			Grammar:        "G <- #(A B)\nA <- 'a'\nB <- 'b'",
+			Input:          "ab",
+			ExpectedCursor: 2,
+			ExpectedAST: `G (1..3)
+├── A (1..2)
+│   └── "a" (1..2)
+└── B (2..3)
+    └── "b" (2..3)`,
+		},
+		{
+			Name:           "Named terminal slots stay direct",
+			Grammar:        "G <- #('x' A 'y')\nA <- 'a'",
+			Input:          "xay",
+			ExpectedCursor: 3,
+			ExpectedAST: `G (1..4)
+├── "x" (1..2)
+├── A (2..3)
+│   └── "a" (2..3)
+└── "y" (3..4)`,
+		},
+		{
+			Name:           "Empty recovery body",
+			Grammar:        "G <- #('a'^Missing)\nMissing <-",
+			Input:          "",
+			ExpectedCursor: 0,
+			ExpectedAST: `G (1)
+└── Error<Missing> (1)`,
+		},
+		{
+			Name:           "EOF recovery body",
+			Grammar:        "G <- #('a'^Missing)\nMissing <- EOF",
+			Input:          "",
+			ExpectedCursor: 0,
+			ExpectedAST: `G (1)
+└── Error<Missing> (1)`,
+		},
+		{
+			Name:           "Recovery terminal siblings stay direct",
+			Grammar:        "G <- #('a'^Missing)\nMissing <- '?' '!'",
+			Input:          "?!",
+			ExpectedCursor: 2,
+			ExpectedAST: `G (1..3)
+└── Error<Missing> (1..3)
+    ├── "?" (1..2)
+    └── "!" (2..3)`,
+		},
+		{
+			Name:           "Recovery named siblings stay direct",
+			Grammar:        "G <- #('x'^Missing)\nMissing <- #(A B)\nA <- 'a'\nB <- 'b'",
+			Input:          "ab",
+			ExpectedCursor: 2,
+			ExpectedAST: `G (1..3)
+└── Error<Missing> (1..3)
+    ├── A (1..2)
+    │   └── "a" (1..2)
+    └── B (2..3)
+        └── "b" (2..3)`,
+		},
+		{
+			Name:           "Recovery explicit boundary retained",
+			Grammar:        "G <- #('a'^Missing)\nMissing <- { '?' '!' }",
+			Input:          "?!",
+			ExpectedCursor: 2,
+			ExpectedAST: `G (1..3)
+└── Error<Missing> (1..3)
+    └── Sequence<2> (1..3)
+        ├── "?" (1..2)
+        └── "!" (2..3)`,
+		},
+		{
+			Name:           "Recovery repetition boundary retained",
+			Grammar:        "G <- #('a'^Missing)\nMissing <- '?'+",
+			Input:          "??",
+			ExpectedCursor: 2,
+			ExpectedAST: `G (1..3)
+└── Error<Missing> (1..3)
+    └── Sequence<2> (1..3)
+        ├── "?" (1..2)
+        └── "?" (2..3)`,
+		},
+		{
+			Name:           "Recovery empty literal retained",
+			Grammar:        "G <- #('a'^Missing)\nMissing <- ''",
+			Input:          "",
+			ExpectedCursor: 0,
+			ExpectedAST: `G (1)
+└── Error<Missing> (1)
+    └── "" (1)`,
+		},
+		{
+			Name:           "Failed named children discarded before recovery",
+			Grammar:        "G <- #((A 'x')^Missing)\nA <- 'a'\nMissing <- ..",
+			Input:          "a!",
+			ExpectedCursor: 2,
+			ExpectedAST: `G (1..3)
+└── Error<Missing> (1..3)
+    ├── "a" (1..2)
+    └── "!" (2..3)`,
+		},
+		{
+			Name:           "Successful labeled predicate has no slots",
+			Grammar:        "G <- #((&EOF)^Missing)\nMissing <- .",
+			Input:          "",
+			ExpectedCursor: 0,
+			ExpectedAST:    `G (1)`,
+		},
+
 		{
 			Name:           "Any",
 			Grammar:        "G <- .",
@@ -226,7 +489,8 @@ B <- 'b'`,
 			Grammar:        "G <- 'f'?",
 			Input:          "bar",
 			ExpectedCursor: 0,
-			ExpectedAST:    "",
+			ExpectedAST: `G (1)
+└── "" (1)`,
 		},
 		{
 			Name:           "Optional does not match followed by something else",
@@ -446,11 +710,10 @@ B <- 'b'`,
 			Input:          "42!",
 			ExpectedCursor: 3,
 			ExpectedAST: `G (1..4)
-└── Sequence<2> (1..4)
-    ├── D (1..3)
-    │   └── "42" (1..3)
-    └── P (3..4)
-        └── "!" (3..4)`,
+├── D (1..3)
+│   └── "42" (1..3)
+└── P (3..4)
+    └── "!" (3..4)`,
 		},
 		{
 			Name: "Var Char Var",
@@ -459,12 +722,11 @@ B <- 'b'`,
 			Input:          "40+2",
 			ExpectedCursor: 4,
 			ExpectedAST: `G (1..5)
-└── Sequence<3> (1..5)
-    ├── D (1..3)
-    │   └── "40" (1..3)
-    ├── "+" (3..4)
-    └── D (4..5)
-        └── "2" (4..5)`,
+├── D (1..3)
+│   └── "40" (1..3)
+├── "+" (3..4)
+└── D (4..5)
+    └── "2" (4..5)`,
 		},
 		{
 			Name: "Var Char Var Char",
@@ -473,13 +735,12 @@ B <- 'b'`,
 			Input:          "40+2!",
 			ExpectedCursor: 5,
 			ExpectedAST: `G (1..6)
-└── Sequence<4> (1..6)
-    ├── D (1..3)
-    │   └── "40" (1..3)
-    ├── "+" (3..4)
-    ├── D (4..5)
-    │   └── "2" (4..5)
-    └── "!" (5..6)`,
+├── D (1..3)
+│   └── "40" (1..3)
+├── "+" (3..4)
+├── D (4..5)
+│   └── "2" (4..5)
+└── "!" (5..6)`,
 		},
 		{
 			Name: "Char Var Char",
@@ -488,11 +749,10 @@ B <- 'b'`,
 			Input:          "+42+",
 			ExpectedCursor: 4,
 			ExpectedAST: `G (1..5)
-└── Sequence<3> (1..5)
-    ├── "+" (1..2)
-    ├── D (2..4)
-    │   └── "42" (2..4)
-    └── "+" (4..5)`,
+├── "+" (1..2)
+├── D (2..4)
+│   └── "42" (2..4)
+└── "+" (4..5)`,
 		},
 		{
 			Name: "Lexification", // TODO: Needs test for failure
@@ -503,10 +763,9 @@ B <- 'b'`,
 			Input:          "42nd",
 			ExpectedCursor: 4,
 			ExpectedAST: `Ordinal (1..5)
-└── Sequence<2> (1..5)
-    ├── Decimal (1..3)
-    │   └── "42" (1..3)
-    └── "nd" (3..5)`,
+├── Decimal (1..3)
+│   └── "42" (1..3)
+└── "nd" (3..5)`,
 		},
 		{
 			Name: "Capture and backtrack",
@@ -549,11 +808,11 @@ Digit  <- [0-9]
 			Input:          `"f"`,
 			ExpectedCursor: 3,
 			ExpectedAST: `String (1..4)
-└── Sequence<3> (1..4)
-    ├── "\"" (1..2)
-    ├── Char (2..3)
-    │   └── "f" (2..3)
-    └── "\"" (3..4)`,
+├── "\"" (1..2)
+├── Sequence<1> (2..3)
+│   └── Char (2..3)
+│       └── "f" (2..3)
+└── "\"" (3..4)`,
 		},
 		{
 			Name: "Throw Cursor",
@@ -585,24 +844,34 @@ Digit  <- [0-9]
 			`,
 			Input:          `(a b c)`,
 			ExpectedCursor: 7,
+			CaptureSpaces:  true,
 			ExpectedAST: `Val (1..8)
 └── Seq (1..8)
-    └── Sequence<7> (1..8)
-        ├── "(" (1..2)
-        ├── Val (2..3)
-        │   └── ID (2..3)
-        │       └── "a" (2..3)
-        ├── Spacing (3..4)
-        │   └── " " (3..4)
-        ├── Val (4..5)
-        │   └── ID (4..5)
-        │       └── "b" (4..5)
-        ├── Spacing (5..6)
-        │   └── " " (5..6)
-        ├── Val (6..7)
-        │   └── ID (6..7)
-        │       └── "c" (6..7)
-        └── ")" (7..8)`,
+    ├── Spacing (1)
+    │   └── "" (1)
+    ├── "(" (1..2)
+    ├── Sequence<3> (2..7)
+    │   ├── Sequence<2> (2..3)
+    │   │   ├── Spacing (2)
+    │   │   │   └── "" (2)
+    │   │   └── Val (2..3)
+    │   │       └── ID (2..3)
+    │   │           └── "a" (2..3)
+    │   ├── Sequence<2> (3..5)
+    │   │   ├── Spacing (3..4)
+    │   │   │   └── " " (3..4)
+    │   │   └── Val (4..5)
+    │   │       └── ID (4..5)
+    │   │           └── "b" (4..5)
+    │   └── Sequence<2> (5..7)
+    │       ├── Spacing (5..6)
+    │       │   └── " " (5..6)
+    │       └── Val (6..7)
+    │           └── ID (6..7)
+    │               └── "c" (6..7)
+    ├── Spacing (7)
+    │   └── "" (7)
+    └── ")" (7..8)`,
 		},
 		// Left Recursion tests
 		{
@@ -611,11 +880,10 @@ Digit  <- [0-9]
 			Input:          "n+n",
 			ExpectedCursor: 3,
 			ExpectedAST: `E (1..4)
-└── Sequence<3> (1..4)
-    ├── E (1..2)
-    │   └── "n" (1..2)
-    ├── "+" (2..3)
-    └── "n" (3..4)`,
+├── E (1..2)
+│   └── "n" (1..2)
+├── "+" (2..3)
+└── "n" (3..4)`,
 		},
 		{
 			Name:           "Left Recursion Chain of 3",
@@ -623,15 +891,13 @@ Digit  <- [0-9]
 			Input:          "n+n+n",
 			ExpectedCursor: 5,
 			ExpectedAST: `E (1..6)
-└── Sequence<3> (1..6)
-    ├── E (1..4)
-    │   └── Sequence<3> (1..4)
-    │       ├── E (1..2)
-    │       │   └── "n" (1..2)
-    │       ├── "+" (2..3)
-    │       └── "n" (3..4)
-    ├── "+" (4..5)
-    └── "n" (5..6)`,
+├── E (1..4)
+│   ├── E (1..2)
+│   │   └── "n" (1..2)
+│   ├── "+" (2..3)
+│   └── "n" (3..4)
+├── "+" (4..5)
+└── "n" (5..6)`,
 		},
 		{
 			Name:           "Left Recursion Single Element",
@@ -647,11 +913,10 @@ Digit  <- [0-9]
 			Input:          "n+n",
 			ExpectedCursor: 3,
 			ExpectedAST: `E (1..4)
-└── Sequence<3> (1..4)
-    ├── E (1..2)
-    │   └── "n" (1..2)
-    ├── "+" (2..3)
-    └── "n" (3..4)`,
+├── E (1..2)
+│   └── "n" (1..2)
+├── "+" (2..3)
+└── "n" (3..4)`,
 		},
 		{
 			Name:           "Left Recursion - Two E Calls",
@@ -659,12 +924,11 @@ Digit  <- [0-9]
 			Input:          "n+n",
 			ExpectedCursor: 3,
 			ExpectedAST: `E (1..4)
-└── Sequence<3> (1..4)
-    ├── E (1..2)
-    │   └── "n" (1..2)
-    ├── "+" (2..3)
-    └── E (3..4)
-        └── "n" (3..4)`,
+├── E (1..2)
+│   └── "n" (1..2)
+├── "+" (2..3)
+└── E (3..4)
+    └── "n" (3..4)`,
 		},
 		{
 			Name: "Left Recursion With Separate Digit Rule",
@@ -673,13 +937,12 @@ D <- '0' / '1' / '2'`,
 			Input:          "1+2",
 			ExpectedCursor: 3,
 			ExpectedAST: `E (1..4)
-└── Sequence<3> (1..4)
-    ├── E (1..2)
-    │   └── D (1..2)
-    │       └── "1" (1..2)
-    ├── "+" (2..3)
-    └── D (3..4)
-        └── "2" (3..4)`,
+├── E (1..2)
+│   └── D (1..2)
+│       └── "1" (1..2)
+├── "+" (2..3)
+└── D (3..4)
+    └── "2" (3..4)`,
 		},
 		{
 			Name:           "Left Recursion With Operator Precedence",
@@ -687,17 +950,15 @@ D <- '0' / '1' / '2'`,
 			Input:          "n+n*n",
 			ExpectedCursor: 5,
 			ExpectedAST: `E (1..6)
-└── Sequence<3> (1..6)
-    ├── E (1..2)
-    │   └── "n" (1..2)
-    ├── "+" (2..3)
-    └── E (3..6)
-        └── Sequence<3> (3..6)
-            ├── E (3..4)
-            │   └── "n" (3..4)
-            ├── "*" (4..5)
-            └── E (5..6)
-                └── "n" (5..6)`,
+├── E (1..2)
+│   └── "n" (1..2)
+├── "+" (2..3)
+└── E (3..6)
+    ├── E (3..4)
+    │   └── "n" (3..4)
+    ├── "*" (4..5)
+    └── E (5..6)
+        └── "n" (5..6)`,
 		},
 		{
 			Name:           "Left Recursion Chain of 5",
@@ -705,23 +966,19 @@ D <- '0' / '1' / '2'`,
 			Input:          "n+n+n+n+n",
 			ExpectedCursor: 9,
 			ExpectedAST: `E (1..10)
-└── Sequence<3> (1..10)
-    ├── E (1..8)
-    │   └── Sequence<3> (1..8)
-    │       ├── E (1..6)
-    │       │   └── Sequence<3> (1..6)
-    │       │       ├── E (1..4)
-    │       │       │   └── Sequence<3> (1..4)
-    │       │       │       ├── E (1..2)
-    │       │       │       │   └── "n" (1..2)
-    │       │       │       ├── "+" (2..3)
-    │       │       │       └── "n" (3..4)
-    │       │       ├── "+" (4..5)
-    │       │       └── "n" (5..6)
-    │       ├── "+" (6..7)
-    │       └── "n" (7..8)
-    ├── "+" (8..9)
-    └── "n" (9..10)`,
+├── E (1..8)
+│   ├── E (1..6)
+│   │   ├── E (1..4)
+│   │   │   ├── E (1..2)
+│   │   │   │   └── "n" (1..2)
+│   │   │   ├── "+" (2..3)
+│   │   │   └── "n" (3..4)
+│   │   ├── "+" (4..5)
+│   │   └── "n" (5..6)
+│   ├── "+" (6..7)
+│   └── "n" (7..8)
+├── "+" (8..9)
+└── "n" (9..10)`,
 		},
 		{
 			Name:           "Left Recursion Error Non-matching",
@@ -736,11 +993,10 @@ D <- '0' / '1' / '2'`,
 			Input:          "n+n+x",
 			ExpectedCursor: 3,
 			ExpectedAST: `E (1..4)
-└── Sequence<3> (1..4)
-    ├── E (1..2)
-    │   └── "n" (1..2)
-    ├── "+" (2..3)
-    └── "n" (3..4)`,
+├── E (1..2)
+│   └── "n" (1..2)
+├── "+" (2..3)
+└── "n" (3..4)`,
 		},
 		{
 			Name:           "Left Recursion Two Ops Multiplication",
@@ -748,12 +1004,11 @@ D <- '0' / '1' / '2'`,
 			Input:          "n*n",
 			ExpectedCursor: 3,
 			ExpectedAST: `E (1..4)
-└── Sequence<3> (1..4)
-    ├── E (1..2)
-    │   └── "n" (1..2)
-    ├── "*" (2..3)
-    └── E (3..4)
-        └── "n" (3..4)`,
+├── E (1..2)
+│   └── "n" (1..2)
+├── "*" (2..3)
+└── E (3..4)
+    └── "n" (3..4)`,
 		},
 		{
 			Name:           "Left Recursion Two Ops Mixed n+n*n",
@@ -761,17 +1016,15 @@ D <- '0' / '1' / '2'`,
 			Input:          "n+n*n",
 			ExpectedCursor: 5,
 			ExpectedAST: `E (1..6)
-└── Sequence<3> (1..6)
-    ├── E (1..2)
-    │   └── "n" (1..2)
-    ├── "+" (2..3)
-    └── E (3..6)
-        └── Sequence<3> (3..6)
-            ├── E (3..4)
-            │   └── "n" (3..4)
-            ├── "*" (4..5)
-            └── E (5..6)
-                └── "n" (5..6)`,
+├── E (1..2)
+│   └── "n" (1..2)
+├── "+" (2..3)
+└── E (3..6)
+    ├── E (3..4)
+    │   └── "n" (3..4)
+    ├── "*" (4..5)
+    └── E (5..6)
+        └── "n" (5..6)`,
 		},
 		{
 			Name:           "Left Recursion Two Ops Mixed n*n+n",
@@ -779,17 +1032,15 @@ D <- '0' / '1' / '2'`,
 			Input:          "n*n+n",
 			ExpectedCursor: 5,
 			ExpectedAST: `E (1..6)
-└── Sequence<3> (1..6)
-    ├── E (1..2)
-    │   └── "n" (1..2)
-    ├── "*" (2..3)
-    └── E (3..6)
-        └── Sequence<3> (3..6)
-            ├── E (3..4)
-            │   └── "n" (3..4)
-            ├── "+" (4..5)
-            └── E (5..6)
-                └── "n" (5..6)`,
+├── E (1..2)
+│   └── "n" (1..2)
+├── "*" (2..3)
+└── E (3..6)
+    ├── E (3..4)
+    │   └── "n" (3..4)
+    ├── "+" (4..5)
+    └── E (5..6)
+        └── "n" (5..6)`,
 		},
 		{
 			Name:           "Left Recursion Two Ops Longer Chain",
@@ -797,27 +1048,23 @@ D <- '0' / '1' / '2'`,
 			Input:          "n+n*n+n*n",
 			ExpectedCursor: 9,
 			ExpectedAST: `E (1..10)
-└── Sequence<3> (1..10)
-    ├── E (1..2)
-    │   └── "n" (1..2)
-    ├── "+" (2..3)
-    └── E (3..10)
-        └── Sequence<3> (3..10)
-            ├── E (3..4)
-            │   └── "n" (3..4)
-            ├── "*" (4..5)
-            └── E (5..10)
-                └── Sequence<3> (5..10)
-                    ├── E (5..6)
-                    │   └── "n" (5..6)
-                    ├── "+" (6..7)
-                    └── E (7..10)
-                        └── Sequence<3> (7..10)
-                            ├── E (7..8)
-                            │   └── "n" (7..8)
-                            ├── "*" (8..9)
-                            └── E (9..10)
-                                └── "n" (9..10)`,
+├── E (1..2)
+│   └── "n" (1..2)
+├── "+" (2..3)
+└── E (3..10)
+    ├── E (3..4)
+    │   └── "n" (3..4)
+    ├── "*" (4..5)
+    └── E (5..10)
+        ├── E (5..6)
+        │   └── "n" (5..6)
+        ├── "+" (6..7)
+        └── E (7..10)
+            ├── E (7..8)
+            │   └── "n" (7..8)
+            ├── "*" (8..9)
+            └── E (9..10)
+                └── "n" (9..10)`,
 		},
 		{
 			Name:           "Left Recursion Explicit Prec n+n*n",
@@ -825,17 +1072,15 @@ D <- '0' / '1' / '2'`,
 			Input:          "n+n*n",
 			ExpectedCursor: 5,
 			ExpectedAST: `E (1..6)
-└── Sequence<3> (1..6)
-    ├── E (1..2)
-    │   └── "n" (1..2)
-    ├── "+" (2..3)
-    └── E (3..6)
-        └── Sequence<3> (3..6)
-            ├── E (3..4)
-            │   └── "n" (3..4)
-            ├── "*" (4..5)
-            └── E (5..6)
-                └── "n" (5..6)`,
+├── E (1..2)
+│   └── "n" (1..2)
+├── "+" (2..3)
+└── E (3..6)
+    ├── E (3..4)
+    │   └── "n" (3..4)
+    ├── "*" (4..5)
+    └── E (5..6)
+        └── "n" (5..6)`,
 		},
 		{
 			Name:           "Left Recursion Explicit Precedence n*n+n",
@@ -843,17 +1088,15 @@ D <- '0' / '1' / '2'`,
 			Input:          "n*n+n",
 			ExpectedCursor: 5,
 			ExpectedAST: `E (1..6)
-└── Sequence<3> (1..6)
-    ├── E (1..4)
-    │   └── Sequence<3> (1..4)
-    │       ├── E (1..2)
-    │       │   └── "n" (1..2)
-    │       ├── "*" (2..3)
-    │       └── E (3..4)
-    │           └── "n" (3..4)
-    ├── "+" (4..5)
-    └── E (5..6)
-        └── "n" (5..6)`,
+├── E (1..4)
+│   ├── E (1..2)
+│   │   └── "n" (1..2)
+│   ├── "*" (2..3)
+│   └── E (3..4)
+│       └── "n" (3..4)
+├── "+" (4..5)
+└── E (5..6)
+    └── "n" (5..6)`,
 		},
 		{
 			Name:           "Left Recursion Arith Single Digit",
@@ -871,15 +1114,14 @@ D <- '0' / '1' / '2'`,
 			Input:          "1+2",
 			ExpectedCursor: 3,
 			ExpectedAST: `Expr (1..4)
-└── Sequence<3> (1..4)
-    ├── Expr (1..2)
-    │   └── Term (1..2)
-    │       └── Factor (1..2)
-    │           └── "1" (1..2)
-    ├── "+" (2..3)
-    └── Term (3..4)
-        └── Factor (3..4)
-            └── "2" (3..4)`,
+├── Expr (1..2)
+│   └── Term (1..2)
+│       └── Factor (1..2)
+│           └── "1" (1..2)
+├── "+" (2..3)
+└── Term (3..4)
+    └── Factor (3..4)
+        └── "2" (3..4)`,
 		},
 		{
 			Name:           "Left Recursion Arith Multiplication",
@@ -888,13 +1130,12 @@ D <- '0' / '1' / '2'`,
 			ExpectedCursor: 3,
 			ExpectedAST: `Expr (1..4)
 └── Term (1..4)
-    └── Sequence<3> (1..4)
-        ├── Term (1..2)
-        │   └── Factor (1..2)
-        │       └── "3" (1..2)
-        ├── "*" (2..3)
-        └── Factor (3..4)
-            └── "4" (3..4)`,
+    ├── Term (1..2)
+    │   └── Factor (1..2)
+    │       └── "3" (1..2)
+    ├── "*" (2..3)
+    └── Factor (3..4)
+        └── "4" (3..4)`,
 		},
 		{
 			Name:           "Left Recursion Arith Mixed Precedence",
@@ -902,20 +1143,18 @@ D <- '0' / '1' / '2'`,
 			Input:          "1+2*3",
 			ExpectedCursor: 5,
 			ExpectedAST: `Expr (1..6)
-└── Sequence<3> (1..6)
-    ├── Expr (1..2)
-    │   └── Term (1..2)
-    │       └── Factor (1..2)
-    │           └── "1" (1..2)
-    ├── "+" (2..3)
-    └── Term (3..6)
-        └── Sequence<3> (3..6)
-            ├── Term (3..4)
-            │   └── Factor (3..4)
-            │       └── "2" (3..4)
-            ├── "*" (4..5)
-            └── Factor (5..6)
-                └── "3" (5..6)`,
+├── Expr (1..2)
+│   └── Term (1..2)
+│       └── Factor (1..2)
+│           └── "1" (1..2)
+├── "+" (2..3)
+└── Term (3..6)
+    ├── Term (3..4)
+    │   └── Factor (3..4)
+    │       └── "2" (3..4)
+    ├── "*" (4..5)
+    └── Factor (5..6)
+        └── "3" (5..6)`,
 		},
 		{
 			Name:           "Left Recursion Arith Parentheses",
@@ -924,25 +1163,22 @@ D <- '0' / '1' / '2'`,
 			ExpectedCursor: 7,
 			ExpectedAST: `Expr (1..8)
 └── Term (1..8)
-    └── Sequence<3> (1..8)
-        ├── Term (1..6)
-        │   └── Factor (1..6)
-        │       └── Sequence<3> (1..6)
-        │           ├── "(" (1..2)
-        │           ├── Expr (2..5)
-        │           │   └── Sequence<3> (2..5)
-        │           │       ├── Expr (2..3)
-        │           │       │   └── Term (2..3)
-        │           │       │       └── Factor (2..3)
-        │           │       │           └── "1" (2..3)
-        │           │       ├── "+" (3..4)
-        │           │       └── Term (4..5)
-        │           │           └── Factor (4..5)
-        │           │               └── "2" (4..5)
-        │           └── ")" (5..6)
-        ├── "*" (6..7)
-        └── Factor (7..8)
-            └── "3" (7..8)`,
+    ├── Term (1..6)
+    │   └── Factor (1..6)
+    │       ├── "(" (1..2)
+    │       ├── Expr (2..5)
+    │       │   ├── Expr (2..3)
+    │       │   │   └── Term (2..3)
+    │       │   │       └── Factor (2..3)
+    │       │   │           └── "1" (2..3)
+    │       │   ├── "+" (3..4)
+    │       │   └── Term (4..5)
+    │       │       └── Factor (4..5)
+    │       │           └── "2" (4..5)
+    │       └── ")" (5..6)
+    ├── "*" (6..7)
+    └── Factor (7..8)
+        └── "3" (7..8)`,
 		},
 		{
 			Name:           "Left Recursion Arith Complex",
@@ -950,26 +1186,23 @@ D <- '0' / '1' / '2'`,
 			Input:          "1+2*3+4",
 			ExpectedCursor: 7,
 			ExpectedAST: `Expr (1..8)
-└── Sequence<3> (1..8)
-    ├── Expr (1..6)
-    │   └── Sequence<3> (1..6)
-    │       ├── Expr (1..2)
-    │       │   └── Term (1..2)
-    │       │       └── Factor (1..2)
-    │       │           └── "1" (1..2)
-    │       ├── "+" (2..3)
-    │       └── Term (3..6)
-    │           └── Sequence<3> (3..6)
-    │               ├── Term (3..4)
-    │               │   └── Factor (3..4)
-    │               │       └── "2" (3..4)
-    │               ├── "*" (4..5)
-    │               └── Factor (5..6)
-    │                   └── "3" (5..6)
-    ├── "+" (6..7)
-    └── Term (7..8)
-        └── Factor (7..8)
-            └── "4" (7..8)`,
+├── Expr (1..6)
+│   ├── Expr (1..2)
+│   │   └── Term (1..2)
+│   │       └── Factor (1..2)
+│   │           └── "1" (1..2)
+│   ├── "+" (2..3)
+│   └── Term (3..6)
+│       ├── Term (3..4)
+│       │   └── Factor (3..4)
+│       │       └── "2" (3..4)
+│       ├── "*" (4..5)
+│       └── Factor (5..6)
+│           └── "3" (5..6)
+├── "+" (6..7)
+└── Term (7..8)
+    └── Factor (7..8)
+        └── "4" (7..8)`,
 		},
 		// Edge cases from arxiv 1207.0443
 		{
@@ -978,12 +1211,11 @@ D <- '0' / '1' / '2'`,
 			Input:          "n+m",
 			ExpectedCursor: 3,
 			ExpectedAST: `E (1..4)
-└── Sequence<3> (1..4)
-    ├── E (1..2)
-    │   └── "n" (1..2)
-    ├── "+" (2..3)
-    └── E (3..4)
-        └── "m" (3..4)`,
+├── E (1..2)
+│   └── "n" (1..2)
+├── "+" (2..3)
+└── E (3..4)
+    └── "m" (3..4)`,
 		},
 		{
 			Name:           "Left Recursion Parenthesized Base",
@@ -991,16 +1223,14 @@ D <- '0' / '1' / '2'`,
 			Input:          "(n)+n",
 			ExpectedCursor: 5,
 			ExpectedAST: `E (1..6)
-└── Sequence<3> (1..6)
-    ├── E (1..4)
-    │   └── Sequence<3> (1..4)
-    │       ├── "(" (1..2)
-    │       ├── E (2..3)
-    │       │   └── "n" (2..3)
-    │       └── ")" (3..4)
-    ├── "+" (4..5)
-    └── E (5..6)
-        └── "n" (5..6)`,
+├── E (1..4)
+│   ├── "(" (1..2)
+│   ├── E (2..3)
+│   │   └── "n" (2..3)
+│   └── ")" (3..4)
+├── "+" (4..5)
+└── E (5..6)
+    └── "n" (5..6)`,
 		},
 		{
 			Name:           "Left Recursion With And Predicate",
@@ -1008,11 +1238,10 @@ D <- '0' / '1' / '2'`,
 			Input:          "n+n",
 			ExpectedCursor: 3,
 			ExpectedAST: `E (1..4)
-└── Sequence<3> (1..4)
-    ├── E (1..2)
-    │   └── "n" (1..2)
-    ├── "+" (2..3)
-    └── "n" (3..4)`,
+├── E (1..2)
+│   └── "n" (1..2)
+├── "+" (2..3)
+└── "n" (3..4)`,
 		},
 		{
 			Name:           "Left Recursion With Not Predicate",
@@ -1020,11 +1249,10 @@ D <- '0' / '1' / '2'`,
 			Input:          "n+n",
 			ExpectedCursor: 3,
 			ExpectedAST: `E (1..4)
-└── Sequence<3> (1..4)
-    ├── E (1..2)
-    │   └── "n" (1..2)
-    ├── "+" (2..3)
-    └── "n" (3..4)`,
+├── E (1..2)
+│   └── "n" (1..2)
+├── "+" (2..3)
+└── "n" (3..4)`,
 		},
 		{
 			Name:           "Left Recursion Not Predicate Blocks",
@@ -1040,15 +1268,13 @@ D <- '0' / '1' / '2'`,
 			Input:          "n+n+n",
 			ExpectedCursor: 5,
 			ExpectedAST: `E (1..6)
-└── Sequence<3> (1..6)
-    ├── E (1..4)
-    │   └── Sequence<3> (1..4)
-    │       ├── E (1..2)
-    │       │   └── "n" (1..2)
-    │       ├── "+" (2..3)
-    │       └── "n" (3..4)
-    ├── "+" (4..5)
-    └── "n" (5..6)`,
+├── E (1..4)
+│   ├── E (1..2)
+│   │   └── "n" (1..2)
+│   ├── "+" (2..3)
+│   └── "n" (3..4)
+├── "+" (4..5)
+└── "n" (5..6)`,
 		},
 		{
 			Name:           "Left Recursion Base Only Matches",
@@ -1067,15 +1293,13 @@ D <- '0' / '1' / '2'`,
 			Input:          "-n+n",
 			ExpectedCursor: 4,
 			ExpectedAST: `E (1..5)
-└── Sequence<3> (1..5)
-    ├── E (1..3)
-    │   └── Sequence<2> (1..3)
-    │       ├── "-" (1..2)
-    │       └── E (2..3)
-    │           └── "n" (2..3)
-    ├── "+" (3..4)
-    └── E (4..5)
-        └── "n" (4..5)`,
+├── E (1..3)
+│   ├── "-" (1..2)
+│   └── E (2..3)
+│       └── "n" (2..3)
+├── "+" (3..4)
+└── E (4..5)
+    └── "n" (4..5)`,
 		},
 		{
 			Name: "Left Recursion Double Unary Prefix",
@@ -1085,13 +1309,11 @@ D <- '0' / '1' / '2'`,
 			Input:          "--n",
 			ExpectedCursor: 3,
 			ExpectedAST: `E (1..4)
-└── Sequence<2> (1..4)
-    ├── "-" (1..2)
-    └── E (2..4)
-        └── Sequence<2> (2..4)
-            ├── "-" (2..3)
-            └── E (3..4)
-                └── "n" (3..4)`,
+├── "-" (1..2)
+└── E (2..4)
+    ├── "-" (2..3)
+    └── E (3..4)
+        └── "n" (3..4)`,
 		},
 		{
 			Name:           "Left Recursion Longest Match",
@@ -1099,11 +1321,10 @@ D <- '0' / '1' / '2'`,
 			Input:          "n+n",
 			ExpectedCursor: 3,
 			ExpectedAST: `E (1..4)
-└── Sequence<3> (1..4)
-    ├── E (1..2)
-    │   └── "n" (1..2)
-    ├── "+" (2..3)
-    └── "n" (3..4)`,
+├── E (1..2)
+│   └── "n" (1..2)
+├── "+" (2..3)
+└── "n" (3..4)`,
 		},
 		{
 			Name:           "Left Recursion Repetition After LR",
@@ -1111,12 +1332,12 @@ D <- '0' / '1' / '2'`,
 			Input:          "nn+nnn",
 			ExpectedCursor: 6,
 			ExpectedAST: `E (1..7)
-└── Sequence<5> (1..7)
-    ├── E (1..3)
-    │   └── Sequence<2> (1..3)
-    │       ├── "n" (1..2)
-    │       └── "n" (2..3)
-    ├── "+" (3..4)
+├── E (1..3)
+│   └── Sequence<2> (1..3)
+│       ├── "n" (1..2)
+│       └── "n" (2..3)
+├── "+" (3..4)
+└── Sequence<3> (4..7)
     ├── "n" (4..5)
     ├── "n" (5..6)
     └── "n" (6..7)`,
@@ -1129,17 +1350,15 @@ B <- A '+' 'n' / 'n'`,
 			ExpectedCursor: 5,
 			ExpectedAST: `A (1..6)
 └── B (1..6)
-    └── Sequence<3> (1..6)
-        ├── A (1..4)
-        │   └── B (1..4)
-        │       └── Sequence<3> (1..4)
-        │           ├── A (1..2)
-        │           │   └── B (1..2)
-        │           │       └── "n" (1..2)
-        │           ├── "+" (2..3)
-        │           └── "n" (3..4)
-        ├── "+" (4..5)
-        └── "n" (5..6)`,
+    ├── A (1..4)
+    │   └── B (1..4)
+    │       ├── A (1..2)
+    │       │   └── B (1..2)
+    │       │       └── "n" (1..2)
+    │       ├── "+" (2..3)
+    │       └── "n" (3..4)
+    ├── "+" (4..5)
+    └── "n" (5..6)`,
 		},
 		// B? is nullable, so A effectively starts with itself when B fails to match
 		{
@@ -1149,11 +1368,11 @@ B <- 'x'`,
 			Input:          "n+n",
 			ExpectedCursor: 3,
 			ExpectedAST: `A (1..4)
-└── Sequence<3> (1..4)
-    ├── A (1..2)
-    │   └── "n" (1..2)
-    ├── "+" (2..3)
-    └── "n" (3..4)`,
+├── Sequence<0> (1)
+├── A (1..2)
+│   └── "n" (1..2)
+├── "+" (2..3)
+└── "n" (3..4)`,
 		},
 		{
 			Name:           "Complement charset with multi-byte UTF-8 rune (opSet)",
@@ -1179,6 +1398,565 @@ B <- 'x'`,
 			ExpectedAST: `G (1..5)
 └── "abc☺" (1..5)`,
 		},
+
+		{
+			Name:           "Empty structural repetition after text",
+			Grammar:        "G <- (!'#' .)^Missing (!'*' .)* EOF^End",
+			Input:          "*",
+			ExpectedCursor: 1,
+			ExpectedAST: `G (1..2)
+├── "*" (1..2)
+└── Sequence<0> (2)`,
+		},
+		{
+			Name:           "Structural star empty",
+			Grammar:        "G <- #(A*)\nA <- 'a'",
+			Input:          "",
+			ExpectedCursor: 0,
+			ExpectedAST: `G (1)
+└── Sequence<0> (1)`,
+		},
+		{
+			Name:           "Structural star singleton",
+			Grammar:        "G <- #(A*)\nA <- 'a'",
+			Input:          "a",
+			ExpectedCursor: 1,
+			ExpectedAST: `G (1..2)
+└── Sequence<1> (1..2)
+    └── A (1..2)
+        └── "a" (1..2)`,
+		},
+		{
+			Name:           "Structural star multiple",
+			Grammar:        "G <- #(A*)\nA <- 'a'",
+			Input:          "aaa",
+			ExpectedCursor: 3,
+			ExpectedAST: `G (1..4)
+└── Sequence<3> (1..4)
+    ├── A (1..2)
+    │   └── "a" (1..2)
+    ├── A (2..3)
+    │   └── "a" (2..3)
+    └── A (3..4)
+        └── "a" (3..4)`,
+		},
+		{
+			Name:           "Separate repetition boundaries",
+			Grammar:        "G <- #(A* B*)\nA <- 'a'\nB <- 'b'",
+			Input:          "abb",
+			ExpectedCursor: 3,
+			ExpectedAST: `G (1..4)
+├── Sequence<1> (1..2)
+│   └── A (1..2)
+│       └── "a" (1..2)
+└── Sequence<2> (2..4)
+    ├── B (2..3)
+    │   └── "b" (2..3)
+    └── B (3..4)
+        └── "b" (3..4)`,
+		},
+		{
+			Name:           "Structural plus rows",
+			Grammar:        "G <- #((A B)+)\nA <- 'a'\nB <- 'b'",
+			Input:          "abab",
+			ExpectedCursor: 4,
+			ExpectedAST: `G (1..5)
+└── Sequence<2> (1..5)
+    ├── Sequence<2> (1..3)
+    │   ├── A (1..2)
+    │   │   └── "a" (1..2)
+    │   └── B (2..3)
+    │       └── "b" (2..3)
+    └── Sequence<2> (3..5)
+        ├── A (3..4)
+        │   └── "a" (3..4)
+        └── B (4..5)
+            └── "b" (4..5)`,
+		},
+		{
+			Name:           "Variable arity repetition",
+			Grammar:        "G <- #((A B / A)*)\nA <- 'a'\nB <- 'b'",
+			Input:          "aba",
+			ExpectedCursor: 3,
+			ExpectedAST: `G (1..4)
+└── Sequence<2> (1..4)
+    ├── Sequence<2> (1..3)
+    │   ├── A (1..2)
+    │   │   └── "a" (1..2)
+    │   └── B (2..3)
+    │       └── "b" (2..3)
+    └── Sequence<1> (3..4)
+        └── A (3..4)
+            └── "a" (3..4)`,
+		},
+		{
+			Name:           "Uniform arity choice repetition",
+			Grammar:        "G <- #((A / B)*)\nA <- 'a'\nB <- 'b'",
+			Input:          "ab",
+			ExpectedCursor: 2,
+			ExpectedAST: `G (1..3)
+└── Sequence<2> (1..3)
+    ├── A (1..2)
+    │   └── "a" (1..2)
+    └── B (2..3)
+        └── "b" (2..3)`,
+		},
+		{
+			Name:           "Structural optional absent",
+			Grammar:        "G <- #(A?)\nA <- 'a'",
+			Input:          "",
+			ExpectedCursor: 0,
+			ExpectedAST: `G (1)
+└── Sequence<0> (1)`,
+		},
+		{
+			Name:           "Structural optional singleton",
+			Grammar:        "G <- #(A?)\nA <- 'a'",
+			Input:          "a",
+			ExpectedCursor: 1,
+			ExpectedAST: `G (1..2)
+└── Sequence<1> (1..2)
+    └── A (1..2)
+        └── "a" (1..2)`,
+		},
+		{
+			Name:           "Structural optional row",
+			Grammar:        "G <- #((A B)?)\nA <- 'a'\nB <- 'b'",
+			Input:          "ab",
+			ExpectedCursor: 2,
+			ExpectedAST: `G (1..3)
+└── Sequence<1> (1..3)
+    └── Sequence<2> (1..3)
+        ├── A (1..2)
+        │   └── "a" (1..2)
+        └── B (2..3)
+            └── "b" (2..3)`,
+		},
+		{
+			Name:           "Optional zero slot success",
+			Grammar:        "G <- (&EOF)?",
+			Input:          "",
+			ExpectedCursor: 0,
+			ExpectedAST: `G (1)
+└── Sequence<1> (1)
+    └── Sequence<0> (1)`,
+		},
+		{
+			Name:           "Optional zero slot failure",
+			Grammar:        "G <- (!EOF)?",
+			Input:          "",
+			ExpectedCursor: 0,
+			ExpectedAST: `G (1)
+└── Sequence<0> (1)`,
+		},
+		{
+			Name:           "Terminal star in explicit list",
+			Grammar:        "G <- { 'a'* }",
+			Input:          "aa",
+			ExpectedCursor: 2,
+			ExpectedAST: `G (1..3)
+└── Sequence<1> (1..3)
+    └── Sequence<2> (1..3)
+        ├── "a" (1..2)
+        └── "a" (2..3)`,
+		},
+		{
+			Name:           "Empty terminal star in explicit list",
+			Grammar:        "G <- { 'a'* }",
+			Input:          "",
+			ExpectedCursor: 0,
+			ExpectedAST: `G (1)
+└── Sequence<1> (1)
+    └── Sequence<0> (1)`,
+		},
+		{
+			Name:           "Terminal plus in explicit list",
+			Grammar:        "G <- { [a-z]+ }",
+			Input:          "ab",
+			ExpectedCursor: 2,
+			ExpectedAST: `G (1..3)
+└── Sequence<1> (1..3)
+    └── Sequence<2> (1..3)
+        ├── "a" (1..2)
+        └── "b" (2..3)`,
+		},
+		{
+			Name:           "Terminal rows in explicit list",
+			Grammar:        "G <- { ('a' 'b')* }",
+			Input:          "abab",
+			ExpectedCursor: 4,
+			ExpectedAST: `G (1..5)
+└── Sequence<1> (1..5)
+    └── Sequence<2> (1..5)
+        ├── Sequence<2> (1..3)
+        │   ├── "a" (1..2)
+        │   └── "b" (2..3)
+        └── Sequence<2> (3..5)
+            ├── "a" (3..4)
+            └── "b" (4..5)`,
+		},
+		{
+			Name:           "Empty literal optional in explicit list",
+			Grammar:        "G <- { ''? }",
+			Input:          "",
+			ExpectedCursor: 0,
+			ExpectedAST: `G (1)
+└── Sequence<1> (1)
+    └── Sequence<1> (1)
+        └── "" (1)`,
+		},
+		{
+			Name:           "Absent terminal optional in explicit list",
+			Grammar:        "G <- { 'a'? }",
+			Input:          "",
+			ExpectedCursor: 0,
+			ExpectedAST: `G (1)
+└── Sequence<1> (1)
+    └── Sequence<0> (1)`,
+		},
+		{
+			Name:           "Nested repetitions",
+			Grammar:        "G <- { ('a'+ 'b')* }",
+			Input:          "aab",
+			ExpectedCursor: 3,
+			ExpectedAST: `G (1..4)
+└── Sequence<1> (1..4)
+    └── Sequence<1> (1..4)
+        └── Sequence<2> (1..4)
+            ├── Sequence<2> (1..3)
+            │   ├── "a" (1..2)
+            │   └── "a" (2..3)
+            └── "b" (3..4)`,
+		},
+		{
+			Name:           "Predicate repetition keeps only matched text slots",
+			Grammar:        "G <- { (!'!' .)* }",
+			Input:          "ab!",
+			ExpectedCursor: 2,
+			ExpectedAST: `G (1..3)
+└── Sequence<1> (1..3)
+    └── Sequence<2> (1..3)
+        ├── "a" (1..2)
+        └── "b" (2..3)`,
+		},
+		{
+			Name:           "Repetition failed occurrence rollback",
+			Grammar:        "G <- #((A B)* A)\nA <- 'a'\nB <- 'b'",
+			Input:          "aba",
+			ExpectedCursor: 3,
+			ExpectedAST: `G (1..4)
+├── Sequence<1> (1..3)
+│   └── Sequence<2> (1..3)
+│       ├── A (1..2)
+│       │   └── "a" (1..2)
+│       └── B (2..3)
+│           └── "b" (2..3)
+└── A (3..4)
+    └── "a" (3..4)`,
+		},
+		{
+			Name:           "Optional failed occurrence rollback",
+			Grammar:        "G <- #((A B)? A)\nA <- 'a'\nB <- 'b'",
+			Input:          "a",
+			ExpectedCursor: 1,
+			ExpectedAST: `G (1..2)
+├── Sequence<0> (1)
+└── A (1..2)
+    └── "a" (1..2)`,
+		},
+
+		{
+			Name:           "Variable arity optional",
+			Grammar:        "G <- #((A B / A)?)\nA <- 'a'\nB <- 'b'",
+			Input:          "a",
+			ExpectedCursor: 1,
+			ExpectedAST: `G (1..2)
+└── Sequence<1> (1..2)
+    └── Sequence<1> (1..2)
+        └── A (1..2)
+            └── "a" (1..2)`,
+		},
+		{
+			Name:           "Zero or one slot optional",
+			Grammar:        "G <- { ('a' / &EOF)? }",
+			Input:          "",
+			ExpectedCursor: 0,
+			ExpectedAST: `G (1)
+└── Sequence<1> (1)
+    └── Sequence<1> (1)
+        └── Sequence<0> (1)`,
+		},
+		{
+			Name:           "Explicit list as repetition element",
+			Grammar:        "G <- #({A}*)\nA <- 'a'",
+			Input:          "aa",
+			ExpectedCursor: 2,
+			ExpectedAST: `G (1..3)
+└── Sequence<2> (1..3)
+    ├── Sequence<1> (1..2)
+    │   └── A (1..2)
+    │       └── "a" (1..2)
+    └── Sequence<1> (2..3)
+        └── A (2..3)
+            └── "a" (2..3)`,
+		},
+		{
+			Name:            "Predicate call in repetition",
+			Grammar:         "G <- #((&A A)*)\nA <- 'a'",
+			Input:           "aa",
+			DisableInlining: true,
+			ExpectedCursor:  2,
+			ExpectedAST: `G (1..3)
+└── Sequence<2> (1..3)
+    ├── A (1..2)
+    │   └── "a" (1..2)
+    └── A (2..3)
+        └── "a" (2..3)`,
+		},
+		{
+			Name:           "Recovered optional occurrence",
+			Grammar:        "G <- #(('a'^Missing)?)\nMissing <- .",
+			Input:          "!",
+			ExpectedCursor: 1,
+			ExpectedAST: `G (1..2)
+└── Sequence<1> (1..2)
+    └── Error<Missing> (1..2)
+        └── "!" (1..2)`,
+		},
+		{
+			Name:           "Recovered variable arity optional occurrence",
+			Grammar:        "G <- #((('a' 'b')^Missing)?)\nMissing <- .",
+			Input:          "!",
+			ExpectedCursor: 1,
+			ExpectedAST: `G (1..2)
+└── Sequence<1> (1..2)
+    └── Sequence<1> (1..2)
+        └── Error<Missing> (1..2)
+            └── "!" (1..2)`,
+		},
+		{
+			Name:           "Successful variable arity labeled optional",
+			Grammar:        "G <- #((('a' 'b')^Missing)?)\nMissing <- .",
+			Input:          "ab",
+			ExpectedCursor: 2,
+			ExpectedAST: `G (1..3)
+└── Sequence<1> (1..3)
+    └── Sequence<2> (1..3)
+        ├── "a" (1..2)
+        └── "b" (2..3)`,
+		},
+		{
+			Name:           "Repetition ignores uncaptured spacing slots",
+			Grammar:        "G <- A*\nA <- 'a'",
+			Input:          " a a",
+			ExpectedCursor: 4,
+			ExpectedAST: `G (1..5)
+└── Sequence<2> (1..5)
+    ├── A (2..3)
+    │   └── "a" (2..3)
+    └── A (4..5)
+        └── "a" (4..5)`,
+		},
+
+		{
+			Name:           "Empty explicit list",
+			Grammar:        "G <- {}",
+			Input:          "",
+			ExpectedCursor: 0,
+			ExpectedAST: `G (1)
+└── Sequence<0> (1)`,
+		},
+		{
+			Name:           "Singleton explicit list",
+			Grammar:        "G <- { 'a' }",
+			Input:          "a",
+			ExpectedCursor: 1,
+			ExpectedAST: `G (1..2)
+└── Sequence<1> (1..2)
+    └── "a" (1..2)`,
+		},
+		{
+			Name:           "Explicit list pair",
+			Grammar:        "G <- { 'a' 'b' }",
+			Input:          "ab",
+			ExpectedCursor: 2,
+			ExpectedAST: `G (1..3)
+└── Sequence<2> (1..3)
+    ├── "a" (1..2)
+    └── "b" (2..3)`,
+		},
+		{
+			Name:           "Nested explicit list",
+			Grammar:        "G <- { { 'a' } }",
+			Input:          "a",
+			ExpectedCursor: 1,
+			ExpectedAST: `G (1..2)
+└── Sequence<1> (1..2)
+    └── Sequence<1> (1..2)
+        └── "a" (1..2)`,
+		},
+		{
+			Name:           "Nested empty explicit list",
+			Grammar:        "G <- { {} }",
+			Input:          "",
+			ExpectedCursor: 0,
+			ExpectedAST: `G (1)
+└── Sequence<1> (1)
+    └── Sequence<0> (1)`,
+		},
+		{
+			Name:           "Empty text in explicit list",
+			Grammar:        "G <- { '' }",
+			Input:          "",
+			ExpectedCursor: 0,
+			ExpectedAST: `G (1)
+└── Sequence<1> (1)
+    └── "" (1)`,
+		},
+		{
+			Name:           "Variable empty text in explicit list",
+			Grammar:        "G <- { 'λ' / '' }",
+			Input:          "",
+			ExpectedCursor: 0,
+			ExpectedAST: `G (1)
+└── Sequence<1> (1)
+    └── "" (1)`,
+		},
+		{
+			Name:           "Choice in explicit list",
+			Grammar:        "G <- { 'a' / 'b' 'c' }",
+			Input:          "bc",
+			ExpectedCursor: 2,
+			ExpectedAST: `G (1..3)
+└── Sequence<2> (1..3)
+    ├── "b" (1..2)
+    └── "c" (2..3)`,
+		},
+		{
+			Name:           "Named children in explicit list",
+			Grammar:        "G <- #( { A B } )\nA <- 'a'\nB <- 'b'",
+			Input:          "ab",
+			ExpectedCursor: 2,
+			ExpectedAST: `G (1..3)
+└── Sequence<2> (1..3)
+    ├── A (1..2)
+    │   └── "a" (1..2)
+    └── B (2..3)
+        └── "b" (2..3)`,
+		},
+		{
+			Name:           "Explicit list rollback",
+			Grammar:        "G <- ({ 'a' } 'x') / { 'a' }",
+			Input:          "a",
+			ExpectedCursor: 1,
+			ExpectedAST: `G (1..2)
+└── Sequence<1> (1..2)
+    └── "a" (1..2)`,
+		},
+		{
+			Name:           "Explicit list predicate discards captures",
+			Grammar:        "G <- #(&A { 'a' })\nA <- { 'a' }",
+			Input:          "a",
+			ExpectedCursor: 1,
+			ExpectedAST: `G (1..2)
+└── Sequence<1> (1..2)
+    └── "a" (1..2)`,
+			DisableInlining: true,
+		},
+		{
+			Name:           "Explicit list recovery",
+			Grammar:        "G <- { 'a'^Missing }\nMissing <- .+",
+			Input:          "?",
+			ExpectedCursor: 1,
+			ExpectedAST: `G (1..2)
+└── Sequence<1> (1..2)
+    └── Error<Missing> (1..2)
+        └── Sequence<1> (1..2)
+            └── "?" (1..2)`,
+		},
+		{
+			Name:            "Explicit list without captures",
+			Grammar:         "G <- { 'a' 'b' }",
+			Input:           "ab",
+			ExpectedCursor:  2,
+			ExpectedAST:     "",
+			DisableCaptures: true,
+		},
+		{
+			Name:           "Nested explicit list predicates discard captures",
+			Grammar:        "G <- #(&(&A) { 'a' })\nA <- { 'a' }",
+			Input:          "a",
+			ExpectedCursor: 1,
+			ExpectedAST: `G (1..2)
+└── Sequence<1> (1..2)
+    └── "a" (1..2)`,
+			DisableInlining: true,
+		},
+		{
+			Name:           "Repetition around predicate calls in explicit list",
+			Grammar:        "G <- { (!End .)* }\nEnd <- '!'+",
+			Input:          "aa!",
+			ExpectedCursor: 2,
+			ExpectedAST: `G (1..3)
+└── Sequence<1> (1..3)
+    └── Sequence<2> (1..3)
+        ├── "a" (1..2)
+        └── "a" (2..3)`,
+			DisableInlining: true,
+		},
+		{
+			Name:           "Empty explicit list after text",
+			Grammar:        "G <- 'a' {}",
+			Input:          "a",
+			ExpectedCursor: 1,
+			ExpectedAST: `G (1..2)
+├── "a" (1..2)
+└── Sequence<0> (2)`,
+		},
+		{
+			Name:           "Explicit list fixed recovery",
+			Grammar:        "G <- { 'a'^Missing }\nMissing <- '?'",
+			Input:          "?",
+			ExpectedCursor: 1,
+			ExpectedAST: `G (1..2)
+└── Sequence<1> (1..2)
+    └── Error<Missing> (1..2)
+        └── "?" (1..2)`,
+		},
+		{
+			Name:           "Explicit list empty recovery",
+			Grammar:        "G <- { 'a'^Missing }\nMissing <-",
+			Input:          "",
+			ExpectedCursor: 0,
+			ExpectedAST: `G (1)
+└── Sequence<1> (1)
+    └── Error<Missing> (1)`,
+		},
+		{
+			Name:            "Explicit list predicates without captures",
+			Grammar:         "G <- #(&(&A) { 'a' })\nA <- { 'a' }",
+			Input:           "a",
+			ExpectedCursor:  1,
+			ExpectedAST:     "",
+			DisableCaptures: true,
+			DisableInlining: true,
+		},
+		{
+			Name:           "Explicit lists in left recursion",
+			Grammar:        "G <- Expr EOF\nExpr <- Expr '+' { Number } / { Number }\nNumber <- [0-9]+",
+			Input:          "1+2",
+			ExpectedCursor: 3,
+			ExpectedAST: `G (1..4)
+└── Expr (1..4)
+    ├── Expr (1..2)
+    │   └── Sequence<1> (1..2)
+    │       └── Number (1..2)
+    │           └── "1" (1..2)
+    ├── "+" (2..3)
+    └── Sequence<1> (3..4)
+        └── Number (3..4)
+            └── "2" (3..4)`,
+		},
 	}
 
 	for _, test := range vmTests {
@@ -1194,6 +1972,9 @@ func mkVmTestFn(test vmTest, optimize int, enableCharsets bool) func(t *testing.
 		cfg := NewConfig()
 		cfg.SetInt("compiler.optimize", optimize)
 		cfg.SetBool("grammar.add_charsets", enableCharsets)
+		cfg.SetBool("grammar.captures", !test.DisableCaptures)
+		cfg.SetBool("compiler.inline.enabled", !test.DisableInlining)
+		cfg.SetBool("grammar.capture_spaces", test.CaptureSpaces)
 
 		loader := NewInMemoryImportLoader()
 		loader.Add("test.peg", []byte(test.Grammar))

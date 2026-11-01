@@ -8,8 +8,8 @@ import "sort"
 // This orchestrates the transformation pipeline:
 //
 //   - ResolvedImportsQuery
-//   - WithCharsetsQuery
 //   - WithWhitespaceQuery
+//   - WithCharsetsQuery
 //   - WithCapturesQuery
 var TransformedGrammarQuery = &Query[FilePath, *GrammarNode]{
 	Name:    "TransformedGrammar",
@@ -23,14 +23,14 @@ func computeTransformedGrammar(db *Database, key FilePath) (*GrammarNode, error)
 }
 
 // WithCharsetsQuery optimizes character classes into efficient charsets.
-// Depends on ResolvedImportsQuery.
+// Depends on WithWhitespaceQuery.
 var WithCharsetsQuery = &Query[FilePath, *GrammarNode]{
 	Name:    "WithCharsets",
 	Compute: computeWithCharsets,
 }
 
 func computeWithCharsets(db *Database, key FilePath) (*GrammarNode, error) {
-	grammar, err := Get(db, ResolvedImportsQuery, key)
+	grammar, err := Get(db, WithWhitespaceQuery, key)
 	if err != nil {
 		return nil, err
 	}
@@ -41,14 +41,14 @@ func computeWithCharsets(db *Database, key FilePath) (*GrammarNode, error) {
 }
 
 // WithWhitespaceQuery injects automatic whitespace handling.
-// Depends on WithCharsetsQuery.
+// Depends on ResolvedImportsQuery.
 var WithWhitespaceQuery = &Query[FilePath, *GrammarNode]{
 	Name:    "WithWhitespace",
 	Compute: computeWithWhitespace,
 }
 
 func computeWithWhitespace(db *Database, key FilePath) (*GrammarNode, error) {
-	grammar, err := Get(db, WithCharsetsQuery, key)
+	grammar, err := Get(db, ResolvedImportsQuery, key)
 	if err != nil {
 		return nil, err
 	}
@@ -63,14 +63,14 @@ func computeWithWhitespace(db *Database, key FilePath) (*GrammarNode, error) {
 }
 
 // WithCapturesQuery adds capture nodes for AST construction.
-// Depends on WithWhitespaceQuery. This is the final transformation.
+// Depends on WithCharsetsQuery. This is the final transformation.
 var WithCapturesQuery = &Query[FilePath, *GrammarNode]{
 	Name:    "WithCaptures",
 	Compute: computeWithCaptures,
 }
 
 func computeWithCaptures(db *Database, key FilePath) (*GrammarNode, error) {
-	grammar, err := Get(db, WithWhitespaceQuery, key)
+	grammar, err := Get(db, WithCharsetsQuery, key)
 	if err != nil {
 		return nil, err
 	}
@@ -366,7 +366,8 @@ func isNullableWithSet(node AstNode, nullableSet map[string]struct{}) bool {
 	case *CaptureNode:
 		return isNullableWithSet(n.Expr, nullableSet)
 	case *LabeledNode:
-		return isNullableWithSet(n.Expr, nullableSet)
+		_, recoveryNullable := nullableSet[n.Label]
+		return isNullableWithSet(n.Expr, nullableSet) || recoveryNullable
 	case *IdentifierNode:
 		_, ok := nullableSet[n.Value]
 		return ok

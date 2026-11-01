@@ -405,3 +405,94 @@ func TestParsePrimary(t *testing.T) {
 		})
 	}
 }
+
+func TestParseList(t *testing.T) {
+	for _, test := range []struct {
+		Name       string
+		Expression string
+		Bodies     []string
+	}{
+		{
+			Name:       "empty",
+			Expression: "{}",
+			Bodies:     []string{""},
+		},
+		{
+			Name:       "pair",
+			Expression: "{ 'a' 'b' }",
+			Bodies:     []string{"'a' 'b'"},
+		},
+		{
+			Name:       "choice",
+			Expression: "{ 'a' / 'b' }",
+			Bodies:     []string{"'a' / 'b'"},
+		},
+		{
+			Name:       "nested",
+			Expression: "{ { 'a' } }",
+			Bodies:     []string{"{ 'a' }", "'a'"},
+		},
+		{
+			Name:       "repetition",
+			Expression: "{ A B }*",
+			Bodies:     []string{"A B"},
+		},
+		{
+			Name:       "optional",
+			Expression: "{ A }?",
+			Bodies:     []string{"A"},
+		},
+	} {
+		t.Run(test.Name, func(t *testing.T) {
+			source := "G <- " + test.Expression
+			legacy := &GrammarParser{}
+			legacy.SetInput(source)
+			for _, parser := range []struct {
+				Name  string
+				Parse func() (AstNode, error)
+			}{
+				{
+					Name:  "bootstrap",
+					Parse: NewGrammarParser([]byte(source)).Parse,
+				},
+				{
+					Name:  "handwritten",
+					Parse: legacy.Parse,
+				},
+			} {
+				t.Run(parser.Name, func(t *testing.T) {
+					node, err := parser.Parse()
+					require.NoError(t, err)
+					grammar := node.(*GrammarNode)
+					require.Empty(t, grammar.Errors)
+					require.Len(t, grammar.Definitions, 1)
+					var bodies []string
+					Inspect(grammar.Definitions[0].Expr, func(n AstNode) bool {
+						if list, ok := n.(*ListNode); ok {
+							bodies = append(bodies, list.Expr.String())
+							assert.Contains(t, list.PrettyString(), "List")
+							assert.Less(t, list.src.Span.Start.Cursor, list.src.Span.End.Cursor)
+						}
+						return true
+					})
+					assert.Equal(t, test.Bodies, bodies)
+					assert.Equal(t, CaptureClass_Structural, classifyCapture(grammar.Definitions[0].Expr))
+				})
+			}
+		})
+	}
+}
+
+func TestParseIncompleteList(t *testing.T) {
+	for _, source := range []string{
+		"G <- {",
+		"G <- { 'a'",
+		"G <- { { 'a' }",
+	} {
+		t.Run(source, func(t *testing.T) {
+			node, err := NewGrammarParser([]byte(source)).Parse()
+			require.NoError(t, err)
+			assert.NotEmpty(t, node.(*GrammarNode).Errors)
+		})
+	}
+}

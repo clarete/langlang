@@ -165,6 +165,7 @@ func (ICapCommit) Name() string                     { return "cap_commit" }
 func (ICapCommit) SizeInBytes() int                 { return opCommitSizeInBytes }
 func (i ICapCommit) SourceLocation() SourceLocation { return i.sl }
 
+// ICapBackCommit restores the cursor and discards speculative captures.
 type ICapBackCommit struct {
 	Label ILabel
 	sl    SourceLocation
@@ -259,6 +260,8 @@ func (IHalt) Name() string                     { return "halt" }
 func (IHalt) SizeInBytes() int                 { return opHaltSizeInBytes }
 func (i IHalt) SourceLocation() SourceLocation { return i.sl }
 
+// ICapBegin opens a structural capture. ID zero constructs a list; other
+// IDs construct named nodes or recovery errors.
 type ICapBegin struct {
 	ID int
 	sl SourceLocation
@@ -293,6 +296,7 @@ func (ICapNonTerm) Name() string                     { return "cap_non_term" }
 func (ICapNonTerm) SizeInBytes() int                 { return opCapNonTermSizeInBytes }
 func (i ICapNonTerm) SourceLocation() SourceLocation { return i.sl }
 
+// ICapTermBeginOffset opens a text capture using an existing capture frame.
 type ICapTermBeginOffset struct{ sl SourceLocation }
 
 func (ICapTermBeginOffset) Name() string                     { return "cap_term_begin_offset" }
@@ -308,6 +312,7 @@ func (ICapNonTermBeginOffset) Name() string                     { return "cap_no
 func (ICapNonTermBeginOffset) SizeInBytes() int                 { return opCapNonTermBeginOffsetSizeInBytes }
 func (i ICapNonTermBeginOffset) SourceLocation() SourceLocation { return i.sl }
 
+// ICapEndOffset closes a text capture and discards intermediate captures.
 type ICapEndOffset struct{ sl SourceLocation }
 
 func (ICapEndOffset) Name() string                     { return "cap_end_offset" }

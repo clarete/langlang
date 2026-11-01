@@ -34,7 +34,7 @@ const (
 	NodeType_String NodeType = iota
 	// NodeType_Sequence: an ordered list of child nodes
 	NodeType_Sequence
-	// NodeType_Node: a named rule match with a single child
+	// NodeType_Node: a named rule match with ordered children
 	NodeType_Node
 	// NodeType_Error: a recovery point containing error metadata
 	NodeType_Error
@@ -70,7 +70,7 @@ type Span struct {
 //
 //   - NodeType_String: a terminal match storing a byte range
 //   - NodeType_Sequence: an ordered list of child nodes
-//   - NodeType_Node: a named rule match with a single child
+//   - NodeType_Node: a named rule match with ordered children
 //   - NodeType_Error: a recovery point containing error metadata
 //
 // The tree does not copy matched text.  Each node records a range
@@ -156,15 +156,14 @@ type Tree interface {
 	// string for other node types.
 	Message(NodeID) string
 
-	// Child returns the single child of a NodeType_Node or
-	// NodeType_Error. The bool is false for other node types or
-	// if the node has no child.
+	// Child returns the sole child of a sequence, named node, or
+	// error.  The bool is false if the node has zero or multiple
+	// children.
 	Child(NodeID) (NodeID, bool)
 
-	// Children returns all direct children of a node. For
-	// NodeType_Sequence, this is the list of child nodes. For
-	// NodeType_Node and NodeType_Error, returns a single-element
-	// slice. Returns nil for NodeType_String or childless nodes.
+	// Children returns all direct children of a sequence, named
+	// node, or error, in order. Returns nil for strings and
+	// childless nodes.
 	Children(NodeID) []NodeID
 
 	// Text extracts the matched substring from the original

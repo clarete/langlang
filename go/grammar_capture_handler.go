@@ -8,117 +8,124 @@ func AddCaptures(n AstNode, cfg *Config) (*GrammarNode, error) {
 		return nil, fmt.Errorf("grammar expected, but got %#v", n)
 	}
 	var (
-		rg      = newRuleGraph(grammar)
-		spacing = rg.SpacingClosure()
-		enabled = cfg.GetBool("grammar.capture_spaces")
-		defs    = make([]*DefinitionNode, 0, len(grammar.Definitions))
+		rg         = newRuleGraph(grammar)
+		spacing    = rg.SpacingClosure()
+		enabled    = cfg.GetBool("grammar.capture_spaces")
+		uncaptured map[string]struct{}
+		recovery   = map[string]struct{}{}
+		defs       = make([]*DefinitionNode, 0, len(grammar.Definitions))
 	)
+	if !enabled {
+		uncaptured = spacing
+	}
+	Inspect(grammar, func(n AstNode) bool {
+		if labeled, ok := n.(*LabeledNode); ok {
+			recovery[labeled.Label] = struct{}{}
+		}
+		return true
+	})
 	for _, def := range grammar.Definitions {
-		if _, skip := spacing[def.Name]; skip && !enabled {
+		if _, skip := uncaptured[def.Name]; skip || def.Name == "EOF" {
 			defs = append(defs, def)
 			continue
 		}
-
 		expr := def.Expr
-		if !isSyntactic(def, false) {
-			expr = addUnamedCaptures(expr)
+		_, isRecovery := recovery[def.Name]
+		if def.CaptureClass == CaptureClass_Text && !isRecovery {
+			expr = NewCaptureNode("", expr, expr.SourceLocation())
+		} else {
+			expr, _ = addStructuralCaptures(expr, uncaptured)
 		}
 		defs = append(defs, def.withExpr(NewCaptureNode(def.Name, expr, def.SourceLocation())))
 	}
 	return grammar.withDefinitions(defs), nil
 }
 
-func addUnamedCaptures(expr AstNode) AstNode {
+// The slot count is saturated at two: only zero and exactly one need
+// distinct handling. Choices with different counts also return two.
+func addStructuralCaptures(expr AstNode, uncaptured map[string]struct{}) (AstNode, int) {
 	switch e := expr.(type) {
 	case *SequenceNode:
-		items := make([]AstNode, len(e.Items))
+		var (
+			count = 0
+			items = make([]AstNode, len(e.Items))
+		)
 		for i, item := range e.Items {
-			items[i] = addUnamedCaptures(item)
+			var slots int
+			items[i], slots = addStructuralCaptures(item, uncaptured)
+			count = min(2, count+slots)
 		}
-		return NewSequenceNode(items, e.SourceLocation())
+		return NewSequenceNode(items, e.SourceLocation()), count
 
 	case *ChoiceNode:
-		l := addUnamedCaptures(e.Left)
-		r := addUnamedCaptures(e.Right)
-
-		cl, clOk := l.(*CaptureNode)
-		cr, crOk := r.(*CaptureNode)
-
-		// if both sides of the are wrapped with an unamed
-		// capture, we wrap the original choice node in a
-		// capture node instead of adding one capture per
-		// choice branch.
-		if clOk && cl.Name == "" && crOk && cr.Name == "" {
-			choice := NewChoiceNode(cl.Expr, cr.Expr, e.SourceLocation())
-			return NewCaptureNode("", choice, e.SourceLocation())
+		left, leftSlots := addStructuralCaptures(e.Left, uncaptured)
+		right, rightSlots := addStructuralCaptures(e.Right, uncaptured)
+		choice := NewChoiceNode(left, right, e.SourceLocation())
+		if leftSlots == rightSlots {
+			return choice, leftSlots
 		}
-		return NewChoiceNode(l, r, e.SourceLocation())
-
-	case *OptionalNode:
-		return NewOptionalNode(addUnamedCaptures(e.Expr), e.SourceLocation())
+		return choice, 2
 
 	case *ZeroOrMoreNode:
-		i := addUnamedCaptures(e.Expr)
-
-		// Rewrite: Star(Cap(Syntactic())) -> Cap(Star(Syntactic()))
-		if cap, isCap := i.(*CaptureNode); isCap && isSyntactic(cap.Expr, false) {
-			body := NewZeroOrMoreNode(cap.Expr, e.SourceLocation())
-			return NewCaptureNode(cap.Name, body, cap.SourceLocation())
-		}
-
-		// Rewrite: (!x Cap(y))* -> Cap((!x y)*)
-		//
-		// This will generate way less capture frames on the
-		// stack.  The `Comment` rule in `langlang.peg` is an
-		// example of where this is useful:
-		//
-		//    Comment <- '//' (!EOL .)* EOL
-		//
-		// Without this rewrite, that expression will be
-		// rewritten as:
-		//
-		//    Comment <- Cap('//') (!EOL Cap(.))* EOL
-		//
-		// And will produce a new node for every `.` matched.
-		// Whereas with this rewrite, it becomes this instead:
-		//
-		//    Comment <- Cap('//') Cap((!EOL .)*) EOL
-		//
-		// Which generates a single capture frame for all the
-		// characters within the comment.
-		if seq, ok := i.(*SequenceNode); ok && len(seq.Items) == 2 {
-			_, firstIsNot := seq.Items[0].(*NotNode)
-			second, secondIsCapture := seq.Items[1].(*CaptureNode)
-			if firstIsNot && secondIsCapture && second.Name == "" {
-				// unwrap item within capture, and wrap the whole expr
-				body := NewSequenceNode([]AstNode{seq.Items[0], second.Expr}, seq.SourceLocation())
-				star := NewZeroOrMoreNode(body, e.SourceLocation())
-				return NewCaptureNode("", star, e.SourceLocation())
-			}
-		}
-		return NewZeroOrMoreNode(i, e.SourceLocation())
+		body := NewZeroOrMoreNode(captureOccurrence(e.Expr, uncaptured), e.SourceLocation())
+		return NewListNode(body, e.SourceLocation()), 1
 
 	case *OneOrMoreNode:
-		return NewOneOrMoreNode(addUnamedCaptures(e.Expr), e.SourceLocation())
+		body := NewOneOrMoreNode(captureOccurrence(e.Expr, uncaptured), e.SourceLocation())
+		return NewListNode(body, e.SourceLocation()), 1
+
+	case *OptionalNode:
+		body := NewOptionalNode(captureOccurrence(e.Expr, uncaptured), e.SourceLocation())
+		return NewListNode(body, e.SourceLocation()), 1
 
 	case *ListNode:
-		e.Expr = addUnamedCaptures(e.Expr)
+		body, _ := addStructuralCaptures(e.Expr, uncaptured)
+		return NewListNode(body, e.SourceLocation()), 1
 
 	case *LexNode:
-		return NewLexNode(addUnamedCaptures(e.Expr), e.SourceLocation())
+		body, slots := addStructuralCaptures(e.Expr, uncaptured)
+		return NewLexNode(body, e.SourceLocation()), slots
+
+	case *PrecedenceNode:
+		body, slots := addStructuralCaptures(e.Expr, uncaptured)
+		return NewPrecedenceNode(body, e.Level, e.SourceLocation()), slots
 
 	case *LabeledNode:
-		return NewLabeledNode(e.Label, addUnamedCaptures(e.Expr), e.SourceLocation())
+		body, slots := addStructuralCaptures(e.Expr, uncaptured)
+		labeled := NewLabeledNode(e.Label, body, e.SourceLocation())
+		// Recovery contributes one error value instead of the body's slots.
+		if slots == 1 {
+			return labeled, 1
+		}
+		return labeled, 2
 
 	case *NotNode, *AndNode:
-		// predicates don't move the cursor, thus should never
-		// anything to be captured so skip them altogether
+		return expr, 0
+
+	case *IdentifierNode:
+		if e.Value == "EOF" {
+			return e, 0
+		}
+		if _, skip := uncaptured[e.Value]; skip {
+			return e, 0
+		}
+		return e, 1
+
+	case *CaptureNode:
+		return e, 1
+
+	case *LiteralNode, *CharsetNode, *ClassNode, *RangeNode, *AnyNode:
+		return NewCaptureNode("", e, e.SourceLocation()), 1
 
 	default:
-		_, isCap := expr.(*CaptureNode)
-		if isSyntactic(expr, false) && !isCap {
-			return NewCaptureNode("", e, e.SourceLocation())
-		}
+		panic(fmt.Sprintf("addStructuralCaptures: unknown node type %T", e))
+	}
+}
+
+func captureOccurrence(expr AstNode, uncaptured map[string]struct{}) AstNode {
+	expr, slots := addStructuralCaptures(expr, uncaptured)
+	if slots != 1 {
+		return NewListNode(expr, expr.SourceLocation())
 	}
 	return expr
 }

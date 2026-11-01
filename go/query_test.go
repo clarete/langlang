@@ -396,6 +396,24 @@ Spacing <- [ \t]*
 	}
 }
 
+func TestListTransformations(t *testing.T) {
+	list := NewListNode(NewClassNode([]AstNode{NewRangeNode('a', 'z', SourceLocation{})}, SourceLocation{}), SourceLocation{})
+	optimized, err := addCharset(list)
+	require.NoError(t, err)
+	require.NotSame(t, list, optimized)
+	assert.IsType(t, &ClassNode{}, list.Expr)
+	assert.IsType(t, &CharsetNode{}, optimized.(*ListNode).Expr)
+	assert.Equal(t, CaptureClass_Structural, classifyCapture(list))
+
+	wrapped := NewListNode(NewIdentifierNode("A", SourceLocation{}), SourceLocation{})
+	assert.Equal(t, []string{"A"}, getLeftCalls(wrapped, nil, nil))
+	assert.True(t, isNullableWithSet(wrapped, map[string]struct{}{"A": {}}))
+	assert.True(t, alwaysSucceeds(wrapped, map[string]struct{}{"A": {}}))
+	assert.True(t, list.Equal(NewListNode(list.Expr, SourceLocation{})))
+	assert.False(t, list.Equal(wrapped))
+	assert.False(t, list.Equal(list.Expr))
+}
+
 func TestWithCharsetsQuery(t *testing.T) {
 	loader := NewInMemoryImportLoader()
 	loader.Add("test.peg", []byte(`G <- [a-z]`))
@@ -486,13 +504,14 @@ A <- "a"
 B <- "b"
 Spacing <- ' '*
 `,
-			expectedAST: `ZeroOrMore (2:6..2:12)
-└── Sequence (2:6..2:12)
-    ├── Identifier[Spacing] (1)
-    └── Sequence (2:7..2:10)
-        ├── Identifier[A] (2:7..2:8)
+			expectedAST: `Sequence (2:6..2:12)
+└── ZeroOrMore (2:6..2:12)
+    └── Sequence (2:6..2:12)
         ├── Identifier[Spacing] (1)
-        └── Identifier[B] (2:9..2:10)`,
+        └── Sequence (2:7..2:10)
+            ├── Identifier[A] (2:7..2:8)
+            ├── Identifier[Spacing] (1)
+            └── Identifier[B] (2:9..2:10)`,
 		},
 		{
 			name: "OneOrMore with sequence",
@@ -502,13 +521,14 @@ A <- "a"
 B <- "b"
 Spacing <- ' '*
 `,
-			expectedAST: `OneOrMore (2:6..2:12)
-└── Sequence (2:6..2:12)
-    ├── Identifier[Spacing] (1)
-    └── Sequence (2:7..2:10)
-        ├── Identifier[A] (2:7..2:8)
+			expectedAST: `Sequence (2:6..2:12)
+└── OneOrMore (2:6..2:12)
+    └── Sequence (2:6..2:12)
         ├── Identifier[Spacing] (1)
-        └── Identifier[B] (2:9..2:10)`,
+        └── Sequence (2:7..2:10)
+            ├── Identifier[A] (2:7..2:8)
+            ├── Identifier[Spacing] (1)
+            └── Identifier[B] (2:9..2:10)`,
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -870,6 +890,28 @@ func TestInfiniteLoopRisksQuery(t *testing.T) {
 			`A <- (!'x' B)*
 			 B <- 'y'?`,
 			1, []string{"*"}, []bool{true}, []bool{false}},
+
+		{
+			name:      "nullable recovery star",
+			grammar:   "A <- ('x'^Missing)*\nMissing <-",
+			wantCount: 1,
+			wantOps:   []string{"*"},
+			wantVia:   []bool{false},
+			wantDef:   []bool{false},
+		},
+		{
+			name:      "nullable recovery plus through helper",
+			grammar:   "A <- B+\nB <- 'x'^Missing\nMissing <-",
+			wantCount: 1,
+			wantOps:   []string{"+"},
+			wantVia:   []bool{true},
+			wantDef:   []bool{false},
+		},
+		{
+			name:      "consuming recovery is safe",
+			grammar:   "A <- ('x'^Missing)*\nMissing <- 'y'",
+			wantCount: 0,
+		},
 
 		// Safe patterns: should produce zero risks
 		{"terminal star",

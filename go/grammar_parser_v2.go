@@ -164,21 +164,18 @@ func (p *GrammarParserV2) parseGrammar(id NodeID) (*GrammarNode, error) {
 		imports    []*ImportNode
 		defs       []*DefinitionNode
 		defsByName = map[string]*DefinitionNode{}
-		items      []NodeID
+		items      = p.tree.Children(id)
 	)
 
-	// Get the expression child of this node
-	childID, ok := p.tree.Child(id)
-	if !ok {
-		return nil, errors.New("parseGrammar: no child node found")
-	}
-	if p.tree.Type(childID) == NodeType_Sequence {
-		items = p.tree.Children(childID)
-	} else {
-		items = []NodeID{childID}
-	}
-
+	var entries []NodeID
 	for _, itemID := range items {
+		if p.tree.Type(itemID) == NodeType_Sequence {
+			entries = append(entries, p.tree.Children(itemID)...)
+		} else {
+			entries = append(entries, itemID)
+		}
+	}
+	for _, itemID := range entries {
 		nodeType := p.tree.Type(itemID)
 
 		// Handle error nodes - convert to ErrorNode and collect
@@ -217,78 +214,34 @@ func (p *GrammarParserV2) parseGrammar(id NodeID) (*GrammarNode, error) {
 
 // Import <- "@import" Identifier ("," Identifier)* "from" Literal
 func (p *GrammarParserV2) parseImport(id NodeID) (*ImportNode, error) {
-	var (
-		child, _ = p.tree.Child(id)
-		names    []*LiteralNode
-		items    = p.tree.Children(child)
-		idx      = 1
-	)
-	for _, itemID := range items[idx:] {
-		itemType := p.tree.Type(itemID)
-		switch itemType {
-		case NodeType_String:
-			idx++
-			if p.tree.Text(itemID) == "from" {
-				break
-			}
-			continue
-		case NodeType_Node:
-			childID, _ := p.tree.Child(itemID)
-			if p.tree.Type(childID) == NodeType_String {
-				idx++
-				names = append(names, NewLiteralNode(p.tree.Text(childID), p.sloc(childID)))
-			}
-			continue
-		}
-		break
+	items := p.tree.Children(id)
+	name := items[1]
+	names := []*LiteralNode{NewLiteralNode(p.tree.Text(name), p.sloc(name))}
+	for _, row := range p.tree.Children(items[2]) {
+		name := p.tree.Children(row)[1]
+		names = append(names, NewLiteralNode(p.tree.Text(name), p.sloc(name)))
 	}
-	path, err := unescape(p.tree.Text(items[idx]))
+	path, err := unescape(p.tree.Text(items[4]))
 	if err != nil {
 		return nil, err
 	}
-
 	path = path[1 : len(path)-1]
-	return NewImportNode(NewLiteralNode(path, p.sloc(items[idx])), names, p.sloc(id)), nil
+	return NewImportNode(NewLiteralNode(path, p.sloc(items[4])), names, p.sloc(id)), nil
 }
 
 // Definition <- Identifier LEFTARROW Expression
 func (p *GrammarParserV2) parseDefinition(id NodeID) (*DefinitionNode, error) {
-	child, ok := p.tree.Child(id)
-	if !ok {
-		return nil, errors.New("parseDefinition: no child node found")
+	items := p.tree.Children(id)
+	expr, err := p.parseExpression(items[2])
+	if err != nil {
+		return nil, err
 	}
-	var (
-		items = p.tree.Children(child)
-		name  = p.tree.Text(items[0])
-		expr  AstNode
-		err   error
-	)
-	if len(items) == 3 {
-		expr, err = p.parseExpression(items[2])
-		if err != nil {
-			return nil, err
-		}
-	} else {
-		expr = NewSequenceNode([]AstNode{}, p.sloc(id))
-	}
-	return NewDefinitionNode(name, expr, p.sloc(id)), nil
+	return NewDefinitionNode(p.tree.Text(items[0]), expr, p.sloc(id)), nil
 }
 
 // Expression <- Sequence ("/" Sequence)*
 func (p *GrammarParserV2) parseExpression(id NodeID) (AstNode, error) {
-	childID, ok := p.tree.Child(id)
-	if !ok {
-		return nil, errors.New("parseExpression: no child node found")
-	}
-	childType := p.tree.Type(childID)
-	switch childType {
-	case NodeType_Sequence:
-		return p.parseChoice(childID)
-	case NodeType_Node:
-		return p.parseSequence(childID)
-	default:
-		return nil, fmt.Errorf("unknown node type for parseExpression: %v", childType)
-	}
+	return p.parseChoice(id)
 }
 
 func (p *GrammarParserV2) parseChoice(seqID NodeID) (AstNode, error) {
@@ -298,11 +251,8 @@ func (p *GrammarParserV2) parseChoice(seqID NodeID) (AstNode, error) {
 		return nil, err
 	}
 	tail := make([]AstNode, 0, len(items))
-	for i := 1; i < len(items); i++ {
-		itemID := items[i]
-		if p.tree.Text(itemID) == "/" {
-			continue
-		}
+	for _, row := range p.tree.Children(items[1]) {
+		itemID := p.tree.Children(row)[1]
 		seq, err := p.parseSequence(itemID)
 		if err != nil {
 			return nil, err
@@ -326,121 +276,79 @@ func (p *GrammarParserV2) parseChoice(seqID NodeID) (AstNode, error) {
 }
 
 func (p *GrammarParserV2) parseSequence(id NodeID) (AstNode, error) {
-	var (
-		err   error
-		items []AstNode
-	)
 	childID, ok := p.tree.Child(id)
 	if !ok {
 		return nil, errors.New("parseSequence: no child node found")
 	}
-	childType := p.tree.Type(childID)
-
-	switch childType {
-	case NodeType_Sequence:
-		children := p.tree.Children(childID)
-		items = make([]AstNode, len(children))
-		for i, expID := range children {
-			if items[i], err = p.parsePrefix(expID); err != nil {
-				return nil, err
-			}
-		}
-	case NodeType_Node:
-		prefix, err := p.parsePrefix(childID)
+	children := p.tree.Children(childID)
+	items := make([]AstNode, len(children))
+	for i, expID := range children {
+		var err error
+		items[i], err = p.parsePrefix(expID)
 		if err != nil {
 			return nil, err
 		}
-		items = []AstNode{prefix}
-	default:
-		return nil, fmt.Errorf("unknown node type for parseSequence: %v", childType)
 	}
 	return NewSequenceNode(items, p.sloc(id)), nil
 }
 
 func (p *GrammarParserV2) parsePrefix(id NodeID) (AstNode, error) {
-	childID, ok := p.tree.Child(id)
-	if !ok {
-		return nil, errors.New("parsePrefix: no child node found")
+	items := p.tree.Children(id)
+	labeled, err := p.parseLabeled(items[1])
+	if err != nil {
+		return nil, err
 	}
-	childType := p.tree.Type(childID)
-
-	switch childType {
-	case NodeType_Sequence:
-		items := p.tree.Children(childID)
-		labeled, err := p.parseLabeled(items[1])
-		if err != nil {
-			return nil, err
-		}
-		switch p.tree.Text(items[0]) {
-		case "!":
-			return NewNotNode(labeled, p.sloc(childID)), nil
-		case "&":
-			return NewAndNode(labeled, p.sloc(childID)), nil
-		case "#":
-			return NewLexNode(labeled, p.sloc(childID)), nil
-		}
-	case NodeType_Node:
-		return p.parseLabeled(childID)
-	default:
-		return nil, fmt.Errorf("unknown node type for parsePrefix: %v", childType)
+	prefix := p.tree.Children(items[0])
+	if len(prefix) == 0 {
+		return labeled, nil
+	}
+	switch p.tree.Text(prefix[0]) {
+	case "!":
+		return NewNotNode(labeled, p.sloc(id)), nil
+	case "&":
+		return NewAndNode(labeled, p.sloc(id)), nil
+	case "#":
+		return NewLexNode(labeled, p.sloc(id)), nil
 	}
 	panic("unreachable")
 }
 
 func (p *GrammarParserV2) parseLabeled(id NodeID) (AstNode, error) {
-	childID, ok := p.tree.Child(id)
-	if !ok {
-		return nil, errors.New("parseLabeled: no child node found")
+	items := p.tree.Children(id)
+	suffix, err := p.parseSuffix(items[0])
+	if err != nil {
+		return nil, err
 	}
-	childType := p.tree.Type(childID)
-
-	switch childType {
-	case NodeType_Sequence:
-		items := p.tree.Children(childID)
-		suffix, err := p.parseSuffix(items[0])
-		if err != nil {
-			return nil, err
-		}
-		return NewLabeledNode(p.tree.Text(items[2]), suffix, p.sloc(childID)), nil
-	case NodeType_Node:
-		return p.parseSuffix(childID)
-	default:
-		return nil, fmt.Errorf("unknown node type for parseLabeled: %v", childType)
+	label := p.tree.Children(items[1])
+	if len(label) == 0 {
+		return suffix, nil
 	}
+	name := p.tree.Children(label[0])[1]
+	return NewLabeledNode(p.tree.Text(name), suffix, p.sloc(id)), nil
 }
 
 func (p *GrammarParserV2) parseSuffix(id NodeID) (AstNode, error) {
-	childID, ok := p.tree.Child(id)
-	if !ok {
-		return nil, errors.New("parseSuffix: no child node found")
+	items := p.tree.Children(id)
+	primary, err := p.parsePrimary(items[0])
+	if err != nil {
+		return nil, err
 	}
-	childType := p.tree.Type(childID)
-
-	switch childType {
-	case NodeType_Sequence:
-		items := p.tree.Children(childID)
-		primary, err := p.parsePrimary(items[0])
-		if err != nil {
-			return nil, err
-		}
-
-		suffix := p.tree.Text(items[1])
-		switch suffix {
-		case "?":
-			return NewOptionalNode(primary, p.sloc(childID)), nil
-		case "*":
-			return NewZeroOrMoreNode(primary, p.sloc(childID)), nil
-		case "+":
-			return NewOneOrMoreNode(primary, p.sloc(childID)), nil
-		default:
-			if level := superscriptToPrecedence[suffix]; level > 0 {
-				return NewPrecedenceNode(primary, level, p.sloc(childID)), nil
-			}
-		}
-	case NodeType_Node:
-		return p.parsePrimary(childID)
+	children := p.tree.Children(items[1])
+	if len(children) == 0 {
+		return primary, nil
+	}
+	suffix := p.tree.Text(children[0])
+	switch suffix {
+	case "?":
+		return NewOptionalNode(primary, p.sloc(id)), nil
+	case "*":
+		return NewZeroOrMoreNode(primary, p.sloc(id)), nil
+	case "+":
+		return NewOneOrMoreNode(primary, p.sloc(id)), nil
 	default:
-		return nil, fmt.Errorf("unknown node type for parseSuffix: %v", childType)
+		if level := superscriptToPrecedence[suffix]; level > 0 {
+			return NewPrecedenceNode(primary, level, p.sloc(id)), nil
+		}
 	}
 	panic("unreachable")
 }
@@ -458,47 +366,28 @@ var superscriptToPrecedence = map[string]int{
 }
 
 func (p *GrammarParserV2) parsePrimary(id NodeID) (AstNode, error) {
-	childID, ok := p.tree.Child(id)
-	if !ok {
-		return nil, errors.New("parsePrimary: no child node found")
-	}
-	childType := p.tree.Type(childID)
-
-	switch childType {
-	case NodeType_Sequence:
-		items := p.tree.Children(childID)
+	items := p.tree.Children(id)
+	if len(items) == 3 {
 		return p.parseExpression(items[1])
-	case NodeType_Node:
-		switch p.tree.Name(childID) {
-		case "Identifier":
-			return p.parseIdentifier(childID)
-		case "Literal":
-			return p.parseLiteral(childID)
-		case "Class":
-			return p.parseClass(childID)
-		case "List":
-			return p.parseList(childID)
-		case "Any":
-			return NewAnyNode(p.sloc(childID)), nil
-		}
-	default:
-		return nil, fmt.Errorf("unknown node type for parsePrimary: %v", childType)
+	}
+	childID := items[0]
+	switch p.tree.Name(childID) {
+	case "Identifier":
+		return p.parseIdentifier(childID)
+	case "Literal":
+		return p.parseLiteral(childID)
+	case "Class":
+		return p.parseClass(childID)
+	case "List":
+		return p.parseList(childID)
+	case "Any":
+		return NewAnyNode(p.sloc(childID)), nil
 	}
 	panic("unreachable")
 }
 
 func (p *GrammarParserV2) parseList(id NodeID) (*ListNode, error) {
-	child, ok := p.tree.Child(id)
-	if !ok {
-		return nil, errors.New("parseList: no child node found")
-	}
-	items := p.tree.Children(child)
-	if len(items) == 2 {
-		loc := p.sloc(id)
-		loc.Span.Start = p.tree.Span(items[0]).End
-		loc.Span.End = p.tree.Span(items[1]).Start
-		return NewListNode(NewSequenceNode(nil, loc), p.sloc(id)), nil
-	}
+	items := p.tree.Children(id)
 	expr, err := p.parseExpression(items[1])
 	if err != nil {
 		return nil, err
@@ -526,12 +415,8 @@ func (p *GrammarParserV2) parseLiteral(id NodeID) (*LiteralNode, error) {
 }
 
 func (p *GrammarParserV2) parseClass(id NodeID) (*ClassNode, error) {
-	childID, ok := p.tree.Child(id)
-	if !ok {
-		return nil, errors.New("parseClass: no child node found")
-	}
-	all := p.tree.Children(childID)
-	items := all[1 : len(all)-1]
+	all := p.tree.Children(id)
+	items := p.tree.Children(all[1])
 	output := make([]AstNode, len(items))
 	var err error
 
@@ -545,33 +430,19 @@ func (p *GrammarParserV2) parseClass(id NodeID) (*ClassNode, error) {
 }
 
 func (p *GrammarParserV2) parseSpan(id NodeID) (AstNode, error) {
-	childID, ok := p.tree.Child(id)
-	if !ok {
-		return nil, errors.New("parseRange: no child node found")
+	items := p.tree.Children(id)
+	left, err := p.parseChar(items[0])
+	if err != nil {
+		return nil, err
 	}
-	childType := p.tree.Type(childID)
-
-	switch childType {
-	case NodeType_Sequence:
-		items := p.tree.Children(childID)
-		left, err := p.parseChar(items[0])
-		if err != nil {
-			return nil, err
-		}
-		right, err := p.parseChar(items[2])
-		if err != nil {
-			return nil, err
-		}
-		return NewRangeNode(r(left), r(right), p.sloc(childID)), nil
-	case NodeType_Node:
-		s, err := p.parseChar(childID)
-		if err != nil {
-			return nil, err
-		}
-		return NewLiteralNode(s, p.sloc(childID)), nil
-	default:
-		panic(fmt.Sprintf("NO ENTIENDO: %v", childType))
+	if len(items) == 1 {
+		return NewLiteralNode(left, p.sloc(id)), nil
 	}
+	right, err := p.parseChar(items[2])
+	if err != nil {
+		return nil, err
+	}
+	return NewRangeNode(r(left), r(right), p.sloc(id)), nil
 }
 
 // Identifier <- [a-zA-Z_][a-zA-Z0-9_]*

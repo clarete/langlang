@@ -1,0 +1,1014 @@
+#+title: Shape of the output tree
+#+options: toc:nil num:t
+
+This document defines the shape of automatically captured CST values
+produced by a PEG parser.  The [[*Minimal formal contract][formal contract]] and [[*Appendix: Expanded semantics and proof sketch][proof sketch]]
+describe the more detailed construction rules.
+
+* Values and Slots
+
+A CST contains four kinds of values:
+
+#+begin_src peg
+  type Value enum {
+    Text(value string)
+    Node(name string, children []Value)
+    Sequence(values []Value)
+    Error(label string, message string, children []Value)
+  }
+#+end_src
+
+ * ~Text~ is a Unicode string, and is constructed from matching text.
+ * A ~Node~ has a name and an ordered list of children and is
+   constructed from matching an entire PEG Definition.  ~Group(x, y)~
+   is shorthand for ~Node("Group", [x, y])~.
+ * A ~Sequence~ has an ordered list of elements; it can hold a fixed
+   group, such as a pair, or a list of any length. Each child slot
+   holds one value.
+ * An ~Error~ records a recovery label, its message, and the ordered
+   children produced by the recovery expression.
+
+* Expression and rule output
+
+Terminal expressions describe spelling; named rule calls describe
+structure.  An ordinary rule call produces a named node.  If its definition
+is made entirely of terminal expressions, the node has one text child
+covering the whole match.  Otherwise, it keeps the body's child slots.
+
+A /text definition/ uses literals, charsets, ranges, wildcard,
+concatenation, choice, repetition, optional, predicates, and ~#~.  It
+contains at least one terminal outside predicates.  A rule reference
+outside a predicate makes the definition structural, including a
+reference used as the target of ~^~.  Explicit structural groups also
+make a definition structural.  Predicates contribute no output, even
+when they call rules.
+The classification examines the written definition, without expanding
+helpers, and applies to every alternative, not just the chosen branch.
+
+Joining is a definition-level decision.  It does not merge text regions
+inside a structural definition.  An empty expression, a bare predicate,
+and the builtin EOF marker produce no slots.  Repetition and optional
+around a zero-slot expression still create their usual containers.
+
+Within structural definitions, concatenation keeps child slots in order.
+It adds no sequence around them and does not merge neighboring text values.
+
+Sequences come from repetitions, optional, explicit groups, and
+occurrence packing.
+
+Parentheses only group the grammar, so ~(A B) C~ and ~A (B C)~ have
+the same slots.  In other words, ~{ e }~ creates a structural sequence
+while parentheses do not.
+
+Consider ~A <- 'a'~, ~B <- 'b'~, and ~C <- 'c'~ for the examples
+below:
+
+#+begin_example
+Expression: 'a'* 'b'*
+Input:      "aaabb"
+Slots:      [Sequence[Text("a"), Text("a"), Text("a")],
+             Sequence[Text("b"), Text("b")]]
+
+Rule:       R <- 'a'* 'b'*
+Input:      "aaabb"
+Output:     R(Text("aaabb"))
+
+Rule:       R <- A B C
+Input:      "abc"
+Output:     R(A(Text("a")), B(Text("b")), C(Text("c")))
+
+Rule:       R <- (A B) C
+Input:      "abc"
+Output:     R(A(Text("a")), B(Text("b")), C(Text("c")))
+
+Rule:       R <- A (B C)
+Input:      "abc"
+Output:     R(A(Text("a")), B(Text("b")), C(Text("c")))
+
+Rule:       R <- { A B C }
+Input:      "abc"
+Output:     R(Sequence[A(Text("a")), B(Text("b")), C(Text("c"))])
+
+Rule:       R <- { A B } C
+Input:      "abc"
+Output:     R(Sequence[A(Text("a")), B(Text("b"))], C(Text("c")))
+
+Rule:       R <- A { B C }
+Input:      "abc"
+Output:     R(A(Text("a")), Sequence[B(Text("b")), C(Text("c"))])
+#+end_example
+
+Constructed nodes, strings, and sequences keep their shape, including
+empty and singleton containers.  There is no later flattening step:
+
+#+begin_example
+R <- EOF       on ""  -> R()
+R <- ''        on ""  -> R(Text(""))
+R <- { EOF }   on ""  -> R(Sequence[])
+R <- { A }     on "a" -> R(Sequence[A(Text("a"))])
+#+end_example
+
+Expression examples below describe structural construction.  A text
+definition captures its consumed input instead of these inner slots.
+
+** Classifying a definition
+
+Classify the written body once, before adding captures or applying
+transformations.  The result is /text/, /neutral/, or /structural/.
+Only a /text/ result enables joining.  A /neutral/ result means there
+is no terminal to capture outside predicates; it does not mean the
+expression produces no containers.
+
+| Expression                         | Classification                                      |
+|------------------------------------+-----------------------------------------------------|
+| Literal, including ~''~             | Text                                                |
+| Charset, range, or wildcard         | Text                                                |
+| Empty expression ~ε~ or builtin EOF | Neutral                                             |
+| Predicate ~&e~ or ~!e~              | Neutral; do not inspect ~e~ for capture classification |
+| Ordinary rule call                 | Structural; do not inspect the called definition    |
+| Concatenation or ordered choice    | Combine the classifications of all parts            |
+| ~e*~, ~e+~, or ~e?~                 | Same as ~e~                                         |
+| Parentheses, ~#e~, or precedence annotation | Same as the enclosed expression              |
+| Explicit group ~{ e }~             | Structural                                          |
+| Label ~e^L~                        | Structural; ~L~ is a rule reference                  |
+
+When combining parts, /structural/ wins over /text/, and /text/ wins
+over /neutral/.  An empty concatenation is neutral.  Both branches of
+a choice participate, even if one can never be selected.  Recognition
+optimizations must preserve the classification of the written body.
+
+The builtin EOF marker is the zero-slot exception to named calls.
+Calling an ordinary empty or predicate-only rule still produces its
+named node.  Classification never follows a helper or recursive call.
+
+** Text definitions
+
+#+begin_example
+Identifier <- [a-zA-Z_][a-zA-Z0-9_]*
+  "hello" -> Identifier(Text("hello"))
+
+Number <- [0-9]+
+  "42" -> Number(Text("42"))
+
+Maybe <- 'a'?
+  ""  -> Maybe(Text(""))
+  "a" -> Maybe(Text("a"))
+
+Pair <- 'a' 'b'
+  "ab" -> Pair(Text("ab"))
+
+Name <- !Keyword [a-z]+
+  "hello" -> Name(Text("hello"))  // if Keyword fails here
+
+Pair <- { 'a' 'b' }
+  "ab" -> Pair(Sequence[Text("a"), Text("b")])
+#+end_example
+
+A text definition loses its internal repetition and optional boundaries.
+Empty success produces one empty string, even when the selected branch
+has no terminals.  A multi-character literal is already one text value.
+
+Introduce named rules when the pieces matter:
+
+#+begin_example
+Digit  <- [0-9]
+Number <- Digit+
+  "42" -> Number(Sequence[Digit(Text("4")), Digit(Text("2"))])
+
+Left  <- 'a'*
+Right <- 'b'*
+Pair  <- Left Right
+  "aaabb" -> Pair(Left(Text("aaa")), Right(Text("bb")))
+#+end_example
+
+Extracting a helper introduces a named boundary.  The caller does not
+join across that boundary just because the helper produces text.  A
+choice containing a named call is structural for all branches:
+
+#+begin_example
+R <- 'a' / B
+  "a" -> R(Text("a"))
+  "b" -> R(B(Text("b")))
+#+end_example
+
+** Boundary examples
+
+These are exact trees, not abbreviations for their contents.  Each row
+is a separate definition of ~R~; ~A <- 'a'~ and ~B <- 'b'~ where used.
+The empty body after ~<-~ is different from the empty literal ~''~.
+
+| Definition                  | Input  | Output                                                   |
+|-----------------------------+--------+----------------------------------------------------------|
+| ~R <-~                      | ~""~   | ~R()~                                                    |
+| ~R <- ''~                   | ~""~   | ~R(Text(""))~                                            |
+| ~R <- EOF~                  | ~""~   | ~R()~                                                    |
+| ~R <- !A~                   | ~""~   | ~R()~                                                    |
+| ~R <- (!A)?~                | ~""~   | ~R(Sequence[Sequence[]])~                                |
+| ~R <- ''?~                  | ~""~   | ~R(Text(""))~                                            |
+| ~R <- 'a'*~                 | ~""~   | ~R(Text(""))~                                            |
+| ~R <- 'a'*~                 | ~"aa"~ | ~R(Text("aa"))~                                          |
+| ~R <- 'a'+~                 | ~""~   | Failure; no tree                                         |
+| ~R <- 'a'?~                 | ~""~   | ~R(Text(""))~                                            |
+| ~R <- 'a' / &EOF~           | ~""~   | ~R(Text(""))~                                            |
+| ~R <- !A 'b'+~              | ~"bb"~ | ~R(Text("bb"))~                                          |
+| ~R <- 'a' EOF~              | ~"a"~  | ~R(Text("a"))~                                           |
+| ~R <- B~                    | ~"b"~  | ~R(B(Text("b")))~                                        |
+| ~R <- A*~                   | ~""~   | ~R(Sequence[])~                                          |
+| ~R <- A?~                   | ~"a"~  | ~R(Sequence[A(Text("a"))])~                              |
+| ~R <- 'a'* B~               | ~"aab"~ | ~R(Sequence[Text("a"), Text("a")], B(Text("b")))~        |
+| ~R <- { 'a' 'b' }~          | ~"ab"~ | ~R(Sequence[Text("a"), Text("b")])~                      |
+| ~R <- { 'a'* }~             | ~""~   | ~R(Sequence[Sequence[]])~                                |
+| ~R <- #('a' 'b')~           | ~"ab"~ | ~R(Text("ab"))~                                          |
+
+In ~(!A)?~, the successful predicate has no slots.  Occurrence packing
+therefore creates an empty sequence, and optional collects that one
+occurrence.  In ~'a' / &EOF~, the terminal in the first alternative
+makes the whole definition text, even when the predicate branch wins.
+Neither result is chosen by inspecting how many children were captured.
+
+An ordinary empty helper keeps its name:
+
+#+begin_example
+Empty <-
+R     <- Empty
+  "" -> R(Empty())
+#+end_example
+
+Precedence annotations pass through the classification; they do not
+remove named calls.  Recursive calls are structural just like any other
+call.  Repetition of a nullable body is still invalid when an iteration
+succeeds without progress; joining does not relax that requirement.
+
+** Structural expressions
+
+| Expression                           | Successful output                               |
+|--------------------------------------+-------------------------------------------------|
+| Empty expression                     | No child slots                                  |
+| Literal, charset, range, or wildcard | One text value                                  |
+| Ordinary rule call ~R~               | One named node                                  |
+| ~a b~                                | Slots of ~a~, followed by slots of ~b~          |
+| ~a / b~                              | Slots of the first successful branch            |
+| ~e*~, ~e+~                           | One sequence of packed occurrences              |
+| ~e?~                                 | One sequence with zero or one packed occurrence |
+| ~&e~, ~!e~, EOF                      | No child slots                                  |
+| Structural group ~{ e }~             | One sequence of the inner slots                 |
+| Whitespace suppression ~#e~          | Slots of ~e~                                    |
+| ~e^Label~                            | Slots of ~e~, or one error value on recovery    |
+
+* Repetitions and Optionals
+
+Within a structural definition, repetition saves one value per occurrence,
+whether its body is a terminal, a rule call, or a compound expression.
+If the body always
+produces exactly one slot, save that value directly.  Otherwise, wrap
+the occurrence's slots in a sequence.  The compiler decides which rule
+applies before matching; it never decides from a runtime child count.
+Optional uses the same rule.
+
+For example, ~A*~ collects ~A~ nodes, while ~(A B)*~ collects pair
+sequences.  If a choice has branches with different slot counts, every
+occurrence keeps the sequence wrapper, even a branch with one child.
+Choice returns the selected branch's slots; repetition packs those
+slots:
+
+#+begin_example
+Rows <- (A B / A)*
+  "aba" -> Rows(Sequence[Sequence[A, B], Sequence[A]])
+#+end_example
+
+The same structural construction applies to terminal occurrences.  For
+example, ~R <- { [a-z]+ }~ keeps the list below inside its explicit group;
+~R <- [a-z]+~ instead captures one string for the entire definition:
+
+#+begin_example
+'a'* on ""           -> Sequence[]
+'a'* on "aaa"        -> Sequence[Text("a"), Text("a"), Text("a")]
+[a-z]+ on "hello"    -> Sequence[Text("h"), Text("e"), Text("l"), Text("l"), Text("o")]
+
+('a' 'b')* on "abab" -> Sequence[
+                            Sequence[Text("a"), Text("b")],
+                            Sequence[Text("a"), Text("b")]
+                        ]
+
+A* on "aaa"           -> Sequence[A, A, A]
+(A B)* on "abab"      -> Sequence[Sequence[A, B], Sequence[A, B]]
+#+end_example
+
+Here ~A <- 'a'~ and ~B <- 'b'~.  Calls to those rules return named
+nodes.  In the shorter examples, ~A~ and ~B~ stand for those complete
+nodes.
+
+Each repetition keeps its own boundary, including empty and singleton
+results:
+
+#+begin_example
+Group <- A* B*
+  ""    -> Group(Sequence[], Sequence[])
+  "a"   -> Group(Sequence[A], Sequence[])
+  "abb" -> Group(Sequence[A], Sequence[B, B])
+#+end_example
+
+~?~ uses a zero-or-one sequence in structural construction, even for terminals:
+
+#+begin_example
+'a'? on ""     -> Sequence[]
+'a'? on "a"    -> Sequence[Text("a")]
+
+(A B)? on ""   -> Sequence[]
+(A B)? on "ab" -> Sequence[Sequence[A, B]]
+#+end_example
+
+* Whitespace suppression
+
+~#e~ disables automatic whitespace injection locally within ~e~.  It
+has no effect on the output shape: it does not merge text, wrap slots,
+or suppress named nodes.  A rule call keeps its definition's own
+spacing policy.  Explicit spacing expressions still match normally;
+with automatic spacing disabled globally, ~#~ has no further effect.
+
+These examples use input ~ab~, with ~A <- 'a'~ and ~B <- 'b'~:
+
+#+begin_src peg
+Pair <- 'a' 'b'         // -> Pair(Text("ab"))
+Pair <- #('a' 'b')      // -> Pair(Text("ab"))
+Pair <- { 'a' 'b' }     // -> Pair(Sequence[Text("a"), Text("b")])
+Pair <- #(A B)          // -> Pair(A(Text("a")), B(Text("b")))
+Pair <- #({ 'a' 'b' })  // -> Pair(Sequence[Text("a"), Text("b")])
+#+end_src
+
+Repetitions and empty matches keep their usual shapes too:
+
+#+begin_example
+#('a'*) on "aa" -> Sequence[Text("a"), Text("a")]
+#('a'*) on ""   -> Sequence[]
+#('')   on ""   -> Text("")
+#(EOF)  on ""   -> no slots
+#+end_example
+
+* Source regions and text
+
+Captured matches retain their source region as start and end offsets.
+The semantic-action function ~text(region)~ returns the original input
+between those offsets.  It does not concatenate leaves or decode
+escapes.  An empty region returns ~""~; predicates consume no input.
+Any input between the offsets is included, whether or not inner
+captures kept it.
+
+For example, a quoted string can keep its CST structure:
+
+#+begin_src peg
+Quoted <- #('"' Char* '"')
+Char   <- '\\' . / !'"' .
+#+end_src
+
+#+begin_example
+Input:  "hi"
+Output: Quoted(Text("\""), Sequence[Char(Text("h")), Char(Text("i"))], Text("\""))
+
+Input:  ""
+Output: Quoted(Text("\""), Sequence[], Text("\""))
+#+end_example
+
+An action can bind ~Char*~ as a region and use ~text~ to obtain only
+the contents.  This does not add a grammar capture operator or change
+the CST's default shape.  Extracting text across helper calls needs no
+helper expansion.  Error nodes remain part of the CST; text extraction
+does not change its recovery construction.
+
+* Error recovery
+
+~e^Label~ returns ~e~'s slots when it succeeds.  If it fails and
+recovery succeeds, it returns one ~Error~ value instead.  That value
+contains the label, its message, and the recovery body's slots.  The
+recovery definition does not add a named node around those children.
+
+An empty recovery still produces an error value.  One child stays one
+child, and several children stay separate; recovery does not flatten
+or add a sequence around them.  Groups and repetitions inside the
+recovery body keep their shapes.
+
+For ~R <- 'a'^MissingA~, these alternative recovery bodies give:
+
+#+begin_example
+Recovery: MissingA <- EOF
+Input:    ""
+Output:   R(Error<MissingA>())
+
+Recovery: MissingA <- '?'
+Input:    "?"
+Output:   R(Error<MissingA>(Text("?")))
+
+Recovery: MissingA <- '?' '!'
+Input:    "?!"
+Output:   R(Error<MissingA>(Text("?"), Text("!")))
+
+Recovery: MissingA <- { '?' '!' }
+Input:    "?!"
+Output:   R(Error<MissingA>(Sequence[Text("?"), Text("!")]))
+#+end_example
+
+~Error<Label>(children…)~ abbreviates the error value, leaving its
+message out of the examples.  Children from the failed attempt are
+discarded.  Recovery replaces the failed expression's output, so a
+surrounding repetition collects the error as it would any other
+returned value.  A label with no successful recovery produces no
+successful CST.
+
+~#~ preserves recovery errors and their children just as it preserves
+other values.  For example:
+
+#+begin_example
+R        <- #('a'^MissingA)
+MissingA <- { '?' '!' }
+
+"?!" -> R(Error<MissingA>(Sequence[Text("?"), Text("!")]))
+#+end_example
+
+Recovery bodies use structural construction directly; they do not
+receive automatic definition-level joining or their definition's named
+wrapper.
+
+Predicates still contribute no children.
+
+** Label classification
+
+In ~e^Missing~, ~Missing~ is a rule reference.  Outside a predicate,
+it makes the definition structural just as an ordinary call would,
+including on normal success:
+
+#+begin_example
+Word <- [a-z]+
+  "abc" -> Word(Text("abc"))
+
+Word    <- [a-z]+^Missing
+Missing <- '?'
+  "abc" -> Word(Sequence[Text("a"), Text("b"), Text("c")])
+  "?"   -> Word(Error<Missing>(Text("?")))
+#+end_example
+
+Classification does not depend on whether recovery runs.  On normal
+success, the body keeps its structural slots; on recovery, the error
+keeps the recovery body's slots.
+
+* Minimal formal contract
+
+A successful match must produce the predicted shape and the exact
+names, text, order, and container boundaries described here.
+Optimizations must preserve both accepted input and this logical
+output, regardless of how the backend stores values.
+
+This section defines CST construction over text.  ~group(e)~
+represents ~{ e }~.  The construction rules assume whitespace
+injection has already been resolved; ~noSpacing(e)~ records ~#e~ at
+this stage and passes through its body's result.  This does not mean
+~#e~ and ~e~ accept the same input before whitespace injection.
+Text-definition classification is fixed from the written grammar
+before spacing, inlining, or charset optimization.  Those passes must
+not change it.  Joining changes captures, not recognition or spacing
+policy.
+
+A /slot list/ ~xs~ is an ordered list of values.  ~slots(e)~ denotes
+the slots from a successful expression match, before its enclosing
+rule adds a capture.  ~[]~ is an empty list, ~⊕~ appends lists, and
+~ε~ denotes an empty expression.  These definitions also apply to the
+construction properties below.
+
+** Rule shapes
+
+~G(R)~ is rule ~R~'s body, with spacing decisions already resolved.
+~textRule(R)~ records the static classification from
+[[*Classifying a definition][the written definition]].  Its child shape is:
+
+#+begin_example
+Γ(R) = Tuple<Text>       if textRule(R)
+Γ(R) = shape(G(R))       otherwise
+shape(R) = Tuple<N(R)>
+#+end_example
+
+For example:
+
+#+begin_example
+Identifier <- [a-zA-Z_][a-zA-Z0-9_]*
+Γ(Identifier) = Tuple<Text>
+
+Pair <- 'a' 'b'
+Γ(Pair) = Tuple<Text>
+
+Pair <- A B
+Γ(Pair) = Tuple<N(A), N(B)>
+
+Pair <- { 'a' 'b' }
+Γ(Pair) = Tuple<SequenceOf<Tuple<Text, Text>>>
+#+end_example
+
+The expression-level ~shape~ function describes structural construction.
+A text definition replaces that body's slots with one consumed string;
+a structural definition preserves them.  Calls always keep their names.
+
+** Tree equality
+
+Values are finite trees. Two text values are equal when their text is
+equal. Two named nodes are equal when their names and ordered children
+are equal. Two sequences are equal when their ordered elements are
+equal. Two error values are equal when their labels, messages, and
+ordered children are equal. Different value forms are unequal.
+
+Equality includes empty and singleton containers. For example,
+~Text("a")~ differs from ~Sequence[Text("a")]~. Arena IDs and source
+metadata are excluded from this structural equality; they do not
+affect the logical shape.  Source regions are nevertheless observable
+through ~text(region)~, so an implementation must preserve them too.
+
+** Shape and packing
+
+~shape(e)~ describes the possible ordered child slots of a successful
+match. ~Tuple<>~ has zero slots; ~Tuple<T>~ has one. ~concat~
+concatenates slots and distributes over alternatives. A named type
+~N(R)~ describes a node named ~R~ whose children conform to
+~Γ(R)~; this permits recursive type definitions.
+
+#+begin_example
+shape(empty)        = Tuple<>
+shape(terminal)     = Tuple<Text>
+shape(R)            = Tuple<N(R)>
+shape(a b)          = concat(shape(a), shape(b))
+shape(a / b)        = shape(a) | shape(b)
+shape(e*)           = Tuple<List<element(shape(e))>>
+shape(e+)           = Tuple<NonEmptyList<element(shape(e))>>
+shape(e?)           = Tuple<OptionalList<element(shape(e))>>
+shape(&e)           = Tuple<>
+shape(!e)           = Tuple<>
+shape(EOF)          = Tuple<>
+shape(noSpacing(e)) = shape(e)
+shape(precedence(e)) = shape(e)
+shape(group(e))     = Tuple<SequenceOf<shape(e)>>
+#+end_example
+
+~SequenceOf<S>~ contains children conforming to ~S~. Lists contain elements of their declared type; nonempty lists have at least one element, and optional lists have zero or one. A tuple has exactly its declared positions. A union accepts either alternative.
+
+If every alternative of shape ~S~ has exactly one slot, ~element(S)~ is the union of those slots' types and ~pack(S, [v]) = v~. Otherwise, ~element(S) = SequenceOf<S>~ and ~pack(S, children) = Sequence[children…]~. This includes zero-slot bodies. The compiler chooses the [[*Repetitions and Optionals][packing rule]] from ~S~, never from an execution's child count.
+
+For a label ~L~ with recovery body ~K(L)~, define ~Err(L)~ as an error
+value whose children conform to ~shape(K(L))~:
+
+#+begin_example
+shape(e^L) = shape(e) | Tuple<Err(L)>
+#+end_example
+
+Without a recovery body, successful output has only ~shape(e)~. Including
+both successful shapes matters for packing: recovery returns one slot,
+even when the normal expression returns several.
+
+** Construction rules
+
+A successful match leaves a suffix of its input, so its consumed prefix
+is well defined.  Text definitions use that prefix as their one text
+child.  They recognize the same input as their bodies; implementations
+may avoid constructing inner values when they are not needed.
+
+~match(e, input)~ returns ~Success(rest, children)~ or ~Failure~. Input and returned children are logical immutable values. A failed attempt exposes no partial output. Text is a sequence of characters; ~++~ means ordered concatenation. Unless a rule explicitly restores input, constructing or replacing children preserves the remainder of the successful inner match.
+
+| Expression                                    | Definition                                                                                                                  |
+|-----------------------------------------------+-----------------------------------------------------------------------------------------------------------------------------|
+| Empty expression                              | Return ~Success(input, [])~.                                                                                                |
+| Literal ~t~                          | If input begins with ~t~, consume it and return ~[Text(t)]~; otherwise fail. An empty literal returns ~[Text("")]~.         |
+| Charset, range, or wildcard          | If the next character matches, consume it and return its text as one value; otherwise fail.                                |
+| ~EOF~                                         | Succeed with no children only when input is empty.                                                                          |
+| Rule call ~R~ | Match ~G(R)~. For ~textRule(R)~, replace its children with one ~Text~ spanning the consumed prefix, including empty success. Wrap the resulting children in ~Node(R, children)~. On failure, fail. |
+| ~a b~                                         | Match ~a~, then match ~b~ on its remainder. Concatenate their children. Either failure fails the whole expression.           |
+| ~a / b~                                       | Return ~a~'s result if it succeeds. Otherwise match ~b~ on the original input and return its result.                        |
+| ~e*~                                          | Use the repetition procedure below with minimum zero.                                                                       |
+| ~e+~                                          | Use the repetition procedure below with minimum one.                                                                        |
+| ~e?~                                          | Match ~e~ once. On success return ~Success(rest, [Sequence[pack(shape(e), children)]])~. On failure return ~Success(input, [Sequence[]])~. |
+| ~&e~                                          | If ~e~ succeeds, return ~Success(input, [])~; otherwise fail.                                                               |
+| ~!e~                                          | If ~e~ fails, return ~Success(input, [])~; otherwise fail.                                                                  |
+| ~noSpacing(e)~                                | Return ~e~'s result unchanged, including its children and any failure. |
+| ~group(e)~                                    | On success, replace its children with one ~Sequence~, including empty and singleton sequences. Propagate failure.          |
+
+A successful recovery invocation matches ~K(L)~ and returns
+~Success(rest, [Error(L, message(L), children)])~. It wraps the body's
+slots directly, including an empty list. ~e^L~ either keeps ~e~'s successful
+output or returns this recovery result where the label is raised.
+
+#+begin_example
+repeat(e, input, minimum):
+  cursor = input
+  values = []
+  loop:
+    result = match(e, cursor)
+    if result is Failure:
+      if length(values) < minimum: return Failure
+      return Success(cursor, [Sequence[values…]])
+    let Success(rest, children) = result
+    require rest to be strictly shorter than cursor
+    append pack(shape(e), children) to values
+    cursor = rest
+#+end_example
+
+The progress requirement is a grammar validity condition. Violating it is not ordinary matching failure that a choice or repetition may swallow. This contract describes finite successful executions; it does not prove termination of every grammar.
+
+** Construction properties
+
+*** Parenthesization
+
+For all ~a~, ~b~, ~c~: ~slots((a b) c) =
+slots(a (b c))~.  /Proof./ By [[*Expression and rule output][concatenation rule]], both sides equal ~slots(a) ⊕
+slots(b) ⊕ slots(c)~, and ~⊕~ is associative. ∎ Consequently,
+parenthesizing a concatenation does not change its output.
+
+*** Boundary correspondence
+
+A ~Sequence~, ~Node~, or ~Error~ boundary occurs in a successful value
+only where the construction rules introduce one: a rule call,
+repetition/option, static occurrence packing, an explicit structural
+group, or successful [[*Error recovery][recovery]].  ~#~ introduces no boundary and
+removes none.  /Proof./ Induction on the successful derivation, using
+the concatenation rule for combined slots, the constructor and packing
+rules for boundaries, passthrough for ~#~, and the single text child
+of text definitions. ∎
+
+** Correctness claim
+
+For a grammar whose rule shapes satisfy the equations in [[*Rule shapes][Rule shapes]],
+every successful ~match(e, input)~ returns children conforming to
+~shape(e)~.
+
+The manual argument is by induction on the successful execution:
+
+- Terminals construct text; empty expressions, EOF and predicates construct zero slots.
+- Structural rule calls wrap correctly shaped body children in the declared named node. Text rule calls wrap one consumed string. Recovery wraps correctly shaped recovery children in an error value.
+- Sequence concatenates correctly shaped slots; choice returns one allowed alternative.
+- Packing converts correctly shaped children into the declared element type. Repetition collects those elements into a list and enforces its minimum length; optional collects zero or one.
+- Structural groups preserve the inner shape within a sequence. Whitespace suppression passes through the body's output.
+
+This is a manual shape-soundness argument for the reference rules.
+Implementations must additionally produce a structurally equal logical
+tree and the same remainder.  It is not a proof of compiler or VM
+correctness.
+
+* Appendix: Expanded semantics and proof sketch
+
+*Quality assessment: revised manual proof sketch.* The argument below
+includes automatic joining at definition boundaries.  The
+[[../proofs/lean/GrammarCst.lean][Lean model]] checks classification, shape soundness for ordinary recursive
+calls, deterministic finite execution, and exact consumed spelling for text
+definitions.  It also checks the distinction between normal and recovered
+output in structural definitions.  Left-recursive seed growth, source-offset
+metadata, and the connection to actual compilation remain unproved.  This
+is not a verified implementation theorem.
+
+| Claim                                                                                                                                                               | Status                                                                                                                                                                                               |
+|---------------------------------------------------------------------------------------------------------------------------------------------------------------------+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Shape soundness of finite successful executions in the reference text semantics                                                                                     | Manual argument below; checked for the recursive reference model in Lean                                                                                                                                                                                |
+| Termination and decidable grammar validity                                                                                                                          | Not proved                                                                                                                                                                                           |
+| Determinism of matching                                                                                                                                             | Checked for the recursive reference model in Lean                                                                                                                                                             |
+| Compiler, VM, generated targets, and optimizations preserve exact trees                                                                                             | Required; not proved                                                                                                                                                                                 |
+
+The organization follows the usual separation of recognition semantics and typing: define what matching does, then prove that its results inhabit the predicted shapes. [[https://bford.info/pub/lang/peg.pdf][Ford's PEG paper]] supplies the recognition foundation; the capture shapes and packing policy here are langlang proposals. The [[https://ohmjs.org/pubs/dls2016/modular-semantic-actions.pdf][Ohm paper]] motivated static arity analysis. This design retains rows for repeated compound bodies, allows alternative arities, and suppresses captures in both predicates.
+
+** Scope and notation
+
+Let ~G(R)~ be rule ~R~'s body and ~Γ(R)~ its child shape. Here ~G~ is the grammar with whitespace decisions already resolved. Assume a shape-consistent grammar: ~Γ(R) = Tuple<Text>~ for text definitions and ~Γ(R) = shape(G(R))~ for structural definitions. Named types refer to these equations through ~N(R)~, and error types through ~Err(L)~, rather than infinitely expanding recursive rules. Values are finite trees, and membership has finite derivations.
+
+#+begin_example
+Γ ⊢ e : S                         e has inferred child shape S
+G, Γ ⊢ ⟨e, s⟩ ⇓ Success(r, xs)     e matches s, leaves r, produces xs
+G, Γ ⊢ ⟨e, s⟩ ⇓ Failure            matching fails
+v ∈ T                             value v belongs to type T
+xs ⊨ S                            child vector xs conforms to shape S
+#+end_example
+
+~s~ and ~r~ are strings; ~xs~ and ~ys~ are vectors of values. ~++~ concatenates either strings or vectors. ~ε~ is an empty expression, distinct from an empty literal. In an inference rule, premises above the line justify the conclusion below. An empty premise list is an axiom. Grammar contexts are omitted from matching rules for readability.
+
+Typing is the syntax-directed ~shape~ function on expressions from the minimal contract, not an arbitrary assignment or a subtyping relation. Its sequence and choice equations can be written:
+
+#+begin_example
+Γ ⊢ a : A       Γ ⊢ b : B
+──────────────────────────
+Γ ⊢ a b : concat(A, B)
+
+Γ ⊢ a : A       Γ ⊢ b : B
+──────────────────────────
+Γ ⊢ a / b : A | B
+#+end_example
+
+For the proof, exclude successful zero-width repetition iterations. Nontermination is not ordinary failure. The theorem concerns finite successful derivations, so it does not imply every recursive grammar terminates.
+
+** Membership rules
+
+#+begin_example
+───────────────────       ───────
+Text(t) ∈ Text             [] ⊨ ()
+
+v ∈ T
+─────────
+[v] ⊨ [T]
+
+xs ⊨ A       ys ⊨ B
+────────────────────────────
+xs ++ ys ⊨ concat(A, B)
+
+xs ⊨ A                    xs ⊨ B
+────────────              ────────────
+xs ⊨ A | B                xs ⊨ A | B
+
+xs ⊨ Γ(R)
+───────────────────
+Node(R, xs) ∈ N(R)
+
+xs ⊨ shape(K(L))
+────────────────────────────────────────
+Error(L, message(L), xs) ∈ Err(L)
+
+xs ⊨ S
+─────────────────────────
+Sequence(xs) ∈ SequenceOf<S>
+
+v₁ ∈ T, …, vₙ ∈ T
+────────────────────────────────
+Sequence([v₁, …, vₙ]) ∈ List<T>
+#+end_example
+
+The last rule includes ~n = 0~. Add ~n ≥ 1~ for ~NonEmptyList<T>~ and ~n ≤ 1~ for ~OptionalList<T>~. Value unions admit membership in either alternative, just as shape unions do. Tuple membership follows by concatenating singleton slots; exact length and order are preserved.
+
+** Matching rules
+
+These rules expand structural construction. Repetition uses the same
+packing rule for every body; rule application selects joining for text
+definitions.  ~#~ adds no capture behavior.
+
+*Empty and terminals*
+
+#+begin_example
+─────────────────────────────
+⟨ε, s⟩ ⇓ Success(s, [])
+
+s = t ++ r
+────────────────────────────────────────
+⟨literal(t), s⟩ ⇓ Success(r, [Text(t)])
+
+t is not a prefix of s
+───────────────────────────
+⟨literal(t), s⟩ ⇓ Failure
+
+s = c ++ r       c is one character       c ∈ C
+────────────────────────────────────────────────
+⟨charset(C), s⟩ ⇓ Success(r, [Text(c)])
+
+s is empty or its first character is not in C
+────────────────────────────────────────────
+⟨charset(C), s⟩ ⇓ Failure
+
+s = c ++ r       c is one character
+────────────────────────────────────
+⟨any, s⟩ ⇓ Success(r, [Text(c)])
+
+────────────────────       ───────────────────────────────
+⟨any, ""⟩ ⇓ Failure         ⟨EOF, ""⟩ ⇓ Success("", [])
+
+s is nonempty
+───────────────────
+⟨EOF, s⟩ ⇓ Failure
+#+end_example
+
+Ranges are charsets. An empty literal succeeds with ~[Text("")]~; ~ε~ succeeds with ~[]~.
+
+*Rule application*
+
+#+begin_example
+not textRule(R)       ⟨G(R), s⟩ ⇓ Success(r, xs)
+──────────────────────────────────────────────
+⟨R, s⟩ ⇓ Success(r, [Node(R, xs)])
+
+textRule(R)       ⟨G(R), s⟩ ⇓ Success(r, xs)       s = t ++ r
+──────────────────────────────────────────────────────────
+⟨R, s⟩ ⇓ Success(r, [Node(R, [Text(t)])])
+
+⟨G(R), s⟩ ⇓ Failure
+───────────────────
+⟨R, s⟩ ⇓ Failure
+#+end_example
+
+*Sequence*
+
+#+begin_example
+⟨a, s⟩ ⇓ Success(m, xs)       ⟨b, m⟩ ⇓ Success(r, ys)
+────────────────────────────────────────────────────
+⟨a b, s⟩ ⇓ Success(r, xs ++ ys)
+
+⟨a, s⟩ ⇓ Failure
+─────────────────
+⟨a b, s⟩ ⇓ Failure
+
+⟨a, s⟩ ⇓ Success(m, xs)       ⟨b, m⟩ ⇓ Failure
+─────────────────────────────────────────────
+⟨a b, s⟩ ⇓ Failure
+#+end_example
+
+*Ordered choice*
+
+#+begin_example
+⟨a, s⟩ ⇓ Success(r, xs)
+─────────────────────────────
+⟨a / b, s⟩ ⇓ Success(r, xs)
+
+⟨a, s⟩ ⇓ Failure       ⟨b, s⟩ ⇓ Success(r, xs)
+────────────────────────────────────────────
+⟨a / b, s⟩ ⇓ Success(r, xs)
+
+⟨a, s⟩ ⇓ Failure       ⟨b, s⟩ ⇓ Failure
+──────────────────────────────────────
+⟨a / b, s⟩ ⇓ Failure
+#+end_example
+
+The second branch receives the original input. No failed attempt contributes children.
+
+*Repetition and optional*
+
+Let ~S = shape(e)~ in all collection rules, including terminal repetitions.
+
+#+begin_example
+⟨e, s⟩ ⇓ Failure
+────────────────────────────────────
+⟨e*, s⟩ ⇓ Success(s, [Sequence([])])
+
+⟨e, s⟩ ⇓ Success(m, xs)       length(m) < length(s)
+⟨e*, m⟩ ⇓ Success(r, [Sequence(vs)])
+────────────────────────────────────────────────────
+⟨e*, s⟩ ⇓ Success(r, [Sequence([pack(S, xs)] ++ vs)])
+
+⟨e, s⟩ ⇓ Failure
+─────────────────
+⟨e+, s⟩ ⇓ Failure
+
+⟨e, s⟩ ⇓ Success(m, xs)       length(m) < length(s)
+⟨e*, m⟩ ⇓ Success(r, [Sequence(vs)])
+────────────────────────────────────────────────────
+⟨e+, s⟩ ⇓ Success(r, [Sequence([pack(S, xs)] ++ vs)])
+
+⟨e, s⟩ ⇓ Failure
+────────────────────────────────────
+⟨e?, s⟩ ⇓ Success(s, [Sequence([])])
+
+⟨e, s⟩ ⇓ Success(r, xs)
+─────────────────────────────────────────────
+⟨e?, s⟩ ⇓ Success(r, [Sequence([pack(S, xs)])])
+#+end_example
+
+There is no ordinary rule accepting a zero-width successful repetition iteration. In a well-formed execution it cannot occur; an implementation must reject or explicitly diagnose it. Optional permits zero-width success because it does not loop.
+
+*Predicates*
+
+#+begin_example
+⟨e, s⟩ ⇓ Success(r, xs)       ⟨e, s⟩ ⇓ Failure
+──────────────────────       ──────────────────
+⟨&e, s⟩ ⇓ Success(s, [])      ⟨&e, s⟩ ⇓ Failure
+
+⟨e, s⟩ ⇓ Failure             ⟨e, s⟩ ⇓ Success(r, xs)
+──────────────────────       ────────────────────────
+⟨!e, s⟩ ⇓ Success(s, [])      ⟨!e, s⟩ ⇓ Failure
+#+end_example
+
+Both restore input and discard captures.
+
+*Groups and whitespace suppression*
+
+#+begin_example
+⟨e, s⟩ ⇓ Success(r, xs)
+────────────────────────────────────────────
+⟨group(e), s⟩ ⇓ Success(r, [Sequence(xs)])
+
+⟨e, s⟩ ⇓ Failure
+───────────────────────
+⟨group(e), s⟩ ⇓ Failure
+
+⟨e, s⟩ ⇓ outcome
+───────────────────────────────────
+⟨noSpacing(e), s⟩ ⇓ outcome
+#+end_example
+
+The last rule applies after spacing decisions have been resolved.
+~outcome~ includes the complete successful result or failure; no
+captures are discarded or combined.
+
+*Recovery construction*
+
+When a recovery body is invoked at input ~s~, its successful output is
+wrapped as follows:
+
+#+begin_example
+⟨K(L), s⟩ ⇓ Success(r, xs)
+────────────────────────────────────────────────────────────
+recover(L, s) ⇓ Success(r, [Error(L, message(L), xs)])
+
+⟨e, s⟩ ⇓ Success(r, xs)
+────────────────────────────
+⟨e^L, s⟩ ⇓ Success(r, xs)
+
+⟨e, s⟩ ⇓ Failure       recover(L, s) ⇓ Success(r, xs)
+───────────────────────────────────────────────────
+⟨e^L, s⟩ ⇓ Success(r, xs)
+#+end_example
+
+A successful ~e^L~ returns either ~e~'s unchanged slots or the recovery
+result. Those are exactly the two alternatives in its shape equation.
+
+** Supporting lemmas
+
+*Concatenation.* If ~xs ⊨ A~ and ~ys ⊨ B~, then ~xs ++ ys ⊨ concat(A, B)~. For tuples, concatenate corresponding typed positions. For alternative shapes, choose the alternatives witnessing membership and apply the same argument. The [[*Membership rules][membership rule]] above encodes precisely this property.
+
+*Packing.* If ~xs ⊨ S~, then ~pack(S, xs) ∈ element(S)~. When every alternative has one slot, membership gives ~xs = [v]~ and a permitted slot type for ~v~; packing returns that value. Otherwise, membership directly gives ~Sequence(xs) ∈ SequenceOf<S>~. In neither case is the packing policy selected from runtime length.
+
+*List extension.* If every value in ~vs~ belongs to ~T~ and ~v ∈ T~, then ~Sequence([v] ++ vs) ∈ List<T>~. The extended list is nonempty. Empty and singleton lists additionally satisfy the appropriate optional-list bounds.
+
+** Shape soundness argument
+
+*Claim.* For a shape-consistent grammar and a finite successful derivation:
+
+#+begin_example
+Γ ⊢ e : S
+G, Γ ⊢ ⟨e, s⟩ ⇓ Success(r, xs)
+────────────────────────────────
+xs ⊨ S
+#+end_example
+
+Induct on the height of the successful execution derivation. Each successful premise has a smaller derivation, so the induction hypothesis applies to its output. Failed premises need no shape claim because they expose no children.
+
+*** Empty and EOF
+
+The result is ~[]~, which conforms to the zero-slot shape.
+
+*** Terminals
+
+The result is ~[Text(t)]~, which conforms to ~Tuple<Text>~, including the empty literal.
+
+*** Rule application
+
+For a structural definition, induction gives body children conforming
+to ~shape(G(R)) = Γ(R)~.  For a text definition, the consumed prefix ~t~
+gives ~[Text(t)] ⊨ Tuple<Text> = Γ(R)~, including empty success.  In both
+cases, named-node membership gives the caller one ~N(R)~ slot.  Induction
+is on the finite execution, so recursive rule calls do not require
+expanding their types infinitely.
+
+*** Sequence
+
+By induction, the left children conform to ~shape(a)~ and the right children to ~shape(b)~. Concatenation gives their combined shape, exactly ~shape(a b)~.
+
+*** Choice
+
+By induction, the selected successful branch's children conform to its shape. Union membership admits that output in ~shape(a / b)~. The failure of an earlier branch contributes no values.
+
+*** Zero-or-more, empty case
+
+~Sequence([])~ belongs to the declared list type, so its singleton child vector has the repetition's shape.
+
+*** Zero-or-more, continuing case
+
+By induction, the body children conform to ~S~. Packing gives one value of ~element(S)~. The recursive repetition's output is a list of the same element type by induction. List extension constructs another correctly typed list.
+
+*** One-or-more
+
+The same argument applies to the mandatory first iteration and the zero-or-more tail. The constructed list has at least one element, satisfying the stronger declared bound. The tail is concatenated into the collection rather than inserted as a nested list.
+
+*** Optional
+
+Failure produces an empty list. Success produces one element, correctly typed by induction and packing. Both satisfy the zero-or-one bound.
+
+*** Predicates
+
+Successful output is ~[]~, irrespective of the inner expression's children, agreeing with the declared zero-slot shape.
+
+*** Whitespace suppression
+
+The body returns the same slots by induction.  Its inferred shape is
+also unchanged, so the result already conforms.
+
+*** Recovery
+
+By induction, a successful recovery body's children conform to
+~shape(K(L))~. Error membership gives one value of ~Err(L)~, including
+when those children are empty. The normal and recovered outputs belong
+to their respective alternatives in ~shape(e^L)~.
+
+*** Structural capture
+
+By induction, inner children conform to ~shape(e)~. Wrapping them gives a value of ~SequenceOf<shape(e)>~, including empty and singleton contents.
+
+This covers every successful rule in the reference fragment. It is a manual structural-induction argument, with the membership and grammar assumptions stated above; it has not been mechanically checked.
+
+** Exact output and future proof obligations
+
+Shape soundness is weaker than output correctness. Trees can share a type yet differ in nesting, text, order, or choice results. A future compiler theorem must require:
+
+#+begin_example
+referenceMatch(e, input) = Success(rest, tree)
+  implies
+execute(compile(e), input) = Success(rest, equivalentTree)
+#+end_example
+
+Equivalence means the structural equality defined in the minimal contract, after decoding physical storage. A complete correctness theorem should also cover ordinary failure and distinguish invalid or nonterminating executions. No such implementation theorem is established here.
+
+The remaining work is to review recursive shape membership and connect
+reference construction to capture insertion and VM instructions. This
+appendix preserves the reasoning behind the CST shape rules.

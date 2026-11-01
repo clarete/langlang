@@ -344,7 +344,10 @@ func (vi *prettyPrinter) visit(id NodeID) {
 	case NodeType_Sequence:
 		children := vi.tree.Children(id)
 		seq := fmt.Sprintf("Sequence<%d> (%s)", len(children), s.String())
-		vi.writel(vi.format(seq, FormatToken_Range))
+		vi.write(vi.format(seq, FormatToken_Range))
+		if len(children) > 0 {
+			vi.write("\n")
+		}
 		for i, child := range children {
 			switch {
 			case i == len(children)-1:

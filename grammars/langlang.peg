@@ -13,24 +13,59 @@
 // examples), see `README.md` under the "Input Language" section.
 
 // Hierarchical syntax
-Grammar     <- Import* Definition* EOF^eof
+Grammar     <- Import* Type* Definition* EOF^eof
 Import      <- "@import" Identifier^MissingImportName ("," Identifier)* "from"^MissingImportFrom Literal^MissingImportSrc
 Definition  <- Identifier LEFTARROW Expression // this always succeeds, there's no point in labeling
 
-Expression  <- Sequence (SLASH Sequence)*
+Expression  <- Action (SLASH Action)*
+Action      <- Sequence (RIGHTARROW ActionExpr^MissingAction)?
 Sequence    <- Prefix*
-Prefix      <- ("#" / "&" / "!")? Labeled
+Prefix      <- ("#" / "&" / "!")? Binding
+Binding     <- Labeled (":" (Identifier !LEFTARROW)^MissingBinding)?
 Labeled     <- Suffix #(([^⇑] Identifier^MissingLabel)?)
 Suffix      <- Primary ("?" / "*" / "+" / Superscript)?
-Primary     <- Identifier !LEFTARROW
+Primary     <- StructPattern
+             / Identifier !LEFTARROW
              / "(" Expression ")"^MissingClosingParen
              / List / Literal / Class / Any
 List        <- "{" Expression "}"^MissingClosingCurly
+
+// Actions
+StructPattern <- #(Identifier "{") Expression "}"^MissingClosingCurly
+ActionExpr  <- Call
+             / Bool
+             / Variable
+             / Literal
+             / Number
+             / "(" ActionExpr^MissingAction ")"^MissingActionParen
+
+Call        <- Identifier "(" Arguments? ")"^MissingActionParen
+Arguments   <- !")" Argument^MissingActionParam ("," !")" Argument^MissingActionParam)* ","?
+Argument    <- Identifier ":" ActionExpr^MissingActionParam
+             / ActionExpr
+Variable    <- Identifier !LEFTARROW
+
+// Types
+Type        <- TYPE TypeName^MissingTypeName (Struct / "=" TypeExpr^MissingTypeExpr)^MissingTypeBody
+TypeName    <- !TypeHeader Identifier !LEFTARROW
+TypeHeader  <- TYPE Identifier ("=" / STRUCT)
+Struct      <- STRUCT "{" Field* "}"^MissingClosingCurly
+Field       <- TypeName TypeExpr^MissingFieldType ";"?
+TypeExpr    <- TypePrefix ("|" TypePrefix^MissingTypeExpr)*
+TypePrefix  <- "[]" TypePrefix^MissingTypeExpr
+             / TypePrimary
+TypePrimary <- Bool
+             / TypeName
+             / Literal
+             / Number
+             / "(" TypeExpr^MissingTypeExpr ")"^MissingClosingParen
 
 // Lexical syntax
 Identifier  <- [a-zA-Z_][a-zA-Z0-9_]*
 Literal     <- ['] #((!['] Char)* [']^MissingClosingSQuote)
              / ["] #((!["] Char)* ["]^MissingClosingDQuote)
+Bool        <- #(&Variable ("true" / "false") ![a-zA-Z0-9_])
+Number      <- #("-"? ([1-9][0-9]* / '0'))
 Class       <- '[' #((!']' Range)* ']'^MissingClosingBracket)
 Range       <- #(Char '-' !']' Char^MissingRightRange) / Char
 Char        <- #(Escape / Unicode / .)
@@ -40,7 +75,10 @@ Hex         <- [0-9A-Fa-f]
 Any         <- "."
 Superscript <- [¹²³⁴⁵⁶⁷⁸⁹]
 LEFTARROW   <- '<-'
+RIGHTARROW  <- '->'
 SLASH       <- '/' !'/'   // negation prevents collision with comments
+TYPE        <- #(&Variable "type" ![a-zA-Z0-9_])
+STRUCT      <- #(&Variable "struct" ![a-zA-Z0-9_])
 
 // Override the builtin spacing rule. Notice, it *must* be a lexical
 // rule, otherwise it becomes an unbounded recursion
@@ -57,6 +95,14 @@ MissingClosingCurly    <-
 MissingClosingBracket  <-
 MissingClosingSQuote   <-
 MissingClosingDQuote   <-
+MissingAction          <-
+MissingFieldType       <-
+MissingTypeExpr        <-
+MissingTypeBody        <-
+MissingTypeName        <-
+MissingActionParam     <-
+MissingActionParen     <-
+MissingBinding         <-
 MissingLabel           <- (!Primary .)*
 MissingUnicodeOpen     <-
 MissingUnicodeDigits   <-

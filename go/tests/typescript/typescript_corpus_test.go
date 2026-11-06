@@ -35,7 +35,7 @@ func TestTypeScriptDifferentialCorpus(t *testing.T) {
 		Extensions:     []string{".ts"},
 		Matcher:        matcher,
 		SkipDirs:       corpusSkipDirs,
-		FailThreshold:  90.0,
+		FailThreshold:  100.0,
 		PerFileTimeout: 10 * time.Second,
 		LangName:       "TypeScript",
 	})

@@ -6,6 +6,14 @@
 @import Script from "./javascript/esnext.peg"
 
 Script <- Program
+Spacing <- space*
+// A regex at the start of ${...} must be consumed before its trailing slash
+// can be mistaken for the start of a line comment.
+TemplateSubstitution <- #("${" (Whitespace* RegularExpressionLiteral TemplateExpressionChunk* / TemplateExpressionChunk*) "}")
+RegularExpressionLiteral <- #(RegexSpaceStarHashLiteral / !("/*" / "//") "/" RegularExpressionBody? "/" RegularExpressionFlags)
+
+IdentifierStart <- [A-Za-z_$µμ] / UnicodeEscapeSequence
+IdentifierPart <- [A-Za-z0-9_$µμ] / UnicodeEscapeSequence
 
 // Statements — add TypeScript declaration types
 
@@ -37,20 +45,23 @@ Statement <- Block
            / ExpressionStatement
            / EmptyStatement
 
+IfStatement <- "if" "(" Expression ")" Statement ( (#("else" !IdentifierPart) / "else" !IdentifierPart) Statement)?
+
 // Interface declarations
 
 InterfaceDeclaration <- InterfaceKw Identifier TypeParameters? InterfaceExtends? InterfaceBody
 InterfaceKw <- "interface" !IdentifierPart
 InterfaceExtends <- ExtendsKw TypeExprList
-InterfaceBody <- "{" InterfaceBodyContent* "}"
-InterfaceBodyContent <- LineComment / BlockComment / StringLiteral / TemplateLiteral
-                      / "{" InterfaceBodyContent* "}"
-                      / "[" InterfaceBodyContent* "]"
-                      / "(" InterfaceBodyContent* ")"
-                      / "<" InterfaceBodyContent* ">"
-                      / "=>" / ">>>" / ">>" / ">="
-                      / !("}" / "/" / ">" / ")" / "]") .
-                      / "/"
+InterfaceBody <- "{" (InterfaceMember (";" / ",")?)* "}"
+InterfaceMember <- ReadonlyKw? "[" Identifier ":" TypeExpr "]" ":" TypeExpr
+                 / ReadonlyKw? "[" AssignmentExpression "]" "?"? TypeParameters? "(" TypeParamsList? ")" InterfaceReturnType?
+                 / ReadonlyKw? "[" AssignmentExpression "]" "?"? ":" TypeExpr
+                 / TypeParameters? "(" TypeParamsList? ")" ":" TypeExpr
+                 / "new" TypeParameters? "(" TypeParamsList? ")" ":" TypeExpr
+                 / ("get" / "set") PropertyName "(" TypeParamsList? ")" InterfaceReturnType?
+                 / ReadonlyKw? PropertyName "?"? TypeParameters? "(" TypeParamsList? ")" InterfaceReturnType?
+                 / ReadonlyKw? PropertyName "?"? ":" TypeExpr
+InterfaceReturnType <- ":" "this" IsKw TypeExpr / TypeAnnotation
 
 // Type aliases
 
@@ -59,35 +70,37 @@ TypeKw <- "type" !IdentifierPart
 
 // Enums
 
-EnumDeclaration <- ConstKw? EnumKw Identifier "{" space* EnumMemberList? space* "}"
+EnumDeclaration <- ConstKw? EnumKw Identifier "{" EnumMemberList? "}"
 EnumKw <- "enum" !IdentifierPart
 ConstKw <- "const" !IdentifierPart
-EnumMemberList <- EnumMember (space* "," space* EnumMember)* space* ","?
-EnumMember <- (Identifier / StringLiteral) (space* "=" space* AssignmentExpression)?
+EnumMemberList <- EnumMember ( "," EnumMember)* ","?
+EnumMember <- (IdentifierName / StringLiteral) ( "=" AssignmentExpression)?
 
 // Namespaces / modules
 
-NamespaceDeclaration <- (NamespaceKw / ModuleKw) (Identifier / StringLiteral) Block
+NamespaceDeclaration <- (NamespaceKw / ModuleKw) (StringLiteral / Identifier ("." Identifier)*) Block
 NamespaceKw <- "namespace" !IdentifierPart
 ModuleKw <- "module" !IdentifierPart
 
 // Declare (ambient declarations)
 
-DeclareStatement <- DeclareKw (AmbientFunctionDeclaration / FunctionDeclaration / ClassDeclaration / VariableStatement / LexicalDeclaration / EnumDeclaration / NamespaceDeclaration / InterfaceDeclaration / TypeAliasDeclaration / ModuleKw StringLiteral Block)
-AmbientFunctionDeclaration <- AsyncPrefix? "function" space* "*" ? space* Identifier TypeParameters? space* "(" FormalParameterList? ")" TypeAnnotation? StatementTerminator
+DeclareStatement <- DeclareKw (GlobalKw Block / ModuleKw StringLiteral (Block / StatementTerminator) / AmbientFunctionDeclaration / FunctionDeclaration / ClassDeclaration / VariableStatement / LexicalDeclaration / EnumDeclaration / NamespaceDeclaration / InterfaceDeclaration / TypeAliasDeclaration)
+AmbientFunctionDeclaration <- AsyncPrefix? "function" "*" ? Identifier TypeParameters? "(" FormalParameterList? ")" TypeAnnotation? StatementTerminator
 DeclareKw <- "declare" !IdentifierPart
+GlobalKw <- "global" !IdentifierPart
 
 // Export — extend for TS-specific exports
 
 ExportDeclaration <- ExportKw DefaultKw FunctionDeclaration
                    / ExportKw DefaultKw ClassDeclaration
                    / ExportKw DefaultKw AssignmentExpression StatementTerminator
-                   / ExportKw TypeKw "{" space* ExportList? space* "}" FromClause StatementTerminator
-                   / ExportKw TypeKw "{" space* ExportList? space* "}" StatementTerminator
+                   / ExportKw TypeKw "*" (AsKw IdentifierName)? FromClause StatementTerminator
+                   / ExportKw TypeKw "{" ExportList? "}" FromClause StatementTerminator
+                   / ExportKw TypeKw "{" ExportList? "}" StatementTerminator
                    / ExportKw "*" AsKw IdentifierName FromClause StatementTerminator
                    / ExportKw "*" FromClause StatementTerminator
-                   / ExportKw "{" space* ExportList? space* "}" FromClause StatementTerminator
-                   / ExportKw "{" space* ExportList? space* "}" StatementTerminator
+                   / ExportKw "{" ExportList? "}" FromClause StatementTerminator
+                   / ExportKw "{" ExportList? "}" StatementTerminator
                    / ExportKw InterfaceDeclaration
                    / ExportKw TypeAliasDeclaration
                    / ExportKw EnumDeclaration
@@ -99,8 +112,8 @@ ExportDeclaration <- ExportKw DefaultKw FunctionDeclaration
                    / ExportKw FunctionDeclaration
                    / ExportKw ClassDeclaration
 
-ExportList <- ExportSpecifier (space* "," space* ExportSpecifier)* space* ","?
-ExportSpecifier <- TypeKw? IdentifierName space* AsKw IdentifierName
+ExportList <- ExportSpecifier ( "," ExportSpecifier)* ","?
+ExportSpecifier <- TypeKw? IdentifierName AsKw IdentifierName
                  / TypeKw? IdentifierName
 FromClause <- FromKw StringLiteral
 FromKw <- "from" !IdentifierPart
@@ -108,28 +121,41 @@ AsKw <- "as" !IdentifierPart
 
 // Import — extend for type-only imports
 
-ImportDeclaration <- ImportKw TypeKw? ImportClause FromClause StatementTerminator
-                   / ImportKw StringLiteral StatementTerminator
+ImportDeclaration <- ImportKw TypeKw? ImportClause FromClause ImportAttributes? StatementTerminator
+                   / ImportKw StringLiteral ImportAttributes? StatementTerminator
 ImportKw <- "import" !IdentifierPart
+ImportAttributes <- ("with" / "assert") !IdentifierPart "{" ImportAttributeList? "}"
+ImportAttributeList <- ImportAttribute ("," ImportAttribute)* ","?
+ImportAttribute <- IdentifierName ":" StringLiteral
 
-ImportClause <- Identifier (space* "," space* NamedImports)?
-              / Identifier (space* "," space* NamespaceImport)?
+ImportClause <- Identifier ( "," NamedImports)?
+              / Identifier ( "," NamespaceImport)?
               / NamespaceImport
               / NamedImports
 
-NamespaceImport <- "*" space* AsKw Identifier
-NamedImports <- "{" space* (ImportSpecifier (space* "," space* ImportSpecifier)* space* ","?)? space* "}"
-ImportSpecifier <- TypeKw? IdentifierName space* AsKw Identifier
+NamespaceImport <- "*" AsKw Identifier
+NamedImports <- "{" (ImportSpecifier ( "," ImportSpecifier)* ","?)? "}"
+ImportSpecifier <- TypeKw? IdentifierName AsKw Identifier
                  / TypeKw? Identifier
 
 // Functions — add generic type parameters and return type annotations
 
-FunctionDeclaration <- AsyncPrefix? "function" space* "*" ? space* Identifier TypeParameters? space* "(" FormalParameterList? ")" TypeAnnotation? Block
-FunctionExpression <- AsyncPrefix? "function" space* "*" ? space* Identifier? TypeParameters? space* "(" FormalParameterList? ")" TypeAnnotation? Block
+FunctionDeclaration <- AsyncPrefix? "function" "*" ? Identifier TypeParameters? "(" FormalParameterList? ")" TypeAnnotation? (Block / StatementTerminator)
+FunctionExpression <- AsyncPrefix? "function" "*" ? Identifier? TypeParameters? "(" FormalParameterList? ")" TypeAnnotation? Block
 
-FormalParameterList <- FormalParameter (space* "," space* FormalParameter)* space* ","? space*
-FormalParameter <- ("..." space* (Identifier / BindingPattern) TypeAnnotation?)
-                / ((Identifier / BindingPattern) "?"? TypeAnnotation? (space* "=" space* AssignmentExpression)?)
+FormalParameterList <- FormalParameter ( "," FormalParameter)* ","?
+FormalParameter <- ThisParameter
+                / ("..." (Identifier / BindingPattern) TypeAnnotation?)
+                / ((Identifier / BindingPattern) "?"? TypeAnnotation? ( "=" AssignmentExpression)?)
+ThisParameter <- "this" !IdentifierPart TypeAnnotation
+
+Catch <- "catch" !IdentifierPart "(" (Identifier TypeAnnotation? / BindingPattern) ")" Block
+       / "catch" !IdentifierPart Block
+
+// Keep braces inside defaults' strings, templates, and comments out of the
+// raw binding-pattern delimiter scan.
+ObjectBindingPattern <- "{" (ObjectBindingPattern / ArrayBindingPattern / StringLiteral / TemplateLiteral / BlockComment / LineComment / !"}" .)* "}"
+ArrayBindingPattern <- "[" (ObjectBindingPattern / ArrayBindingPattern / StringLiteral / TemplateLiteral / BlockComment / LineComment / !"]" .)* "]"
 
 // Variable declarations — add type annotations
 
@@ -153,10 +179,21 @@ ImplementsKw <- "implements" !IdentifierPart
 
 // Expressions — add 'as', 'satisfies', non-null assertion
 
-PostfixExpression <- LeftHandSideExpression AsExpr* ("++" / "--")?
-AsExpr <- space* AsKw space* ConstKw
-        / space* AsKw space* TypeExpr
-        / space* SatisfiesKw space* TypeExpr
+PostfixExpression <- LeftHandSideExpression ("++" / "--")?
+RelationalExpression <- TsBinaryExpression
+
+// Type assertions have relational precedence. Once one appears, later binary
+// operators can still continue the expression at their usual precedence.
+TsBinaryExpression <- ShiftExpression (space* RelationalTail)* (AsExpr (space* TsAfterAssertion)*)?
+TsAfterAssertion <- AsExpr
+                 / RelationalTail
+                 / (">>>" / ">>" / "<<") AdditiveExpression
+                 / ("+" / "-") MultiplicativeExpression
+                 / ("*" !"*" / "/" / "%") ExponentiationExpression
+                 / "**" ExponentiationExpression
+AsExpr <- AsKw ConstKw
+        / AsKw TypeExpr
+        / SatisfiesKw TypeExpr
 SatisfiesKw <- "satisfies" !IdentifierPart
 
 LeftHandSideExpression <- NewExpression / PrimaryExpression TsSuffix*
@@ -183,37 +220,49 @@ PrimaryExpression <- "this" !IdentifierPart
 
 TypeAssertionExpression <- "<" TypeExpr ">" UnaryExpression
 
-ArrayLiteral <- "[" space* "]"
-              / "[" space* (ArrayItem (space* "," space* ArrayItem)* space* ","?) space* "]"
+ArrayLiteral <- "[" "]"
+              / "[" (ArrayItem ( "," ArrayItem)* ","?) "]"
 ArrayItem <- "..." AssignmentExpression / AssignmentExpression?
 
-ObjectLiteral <- "{" space* PropertyAssignmentList? space* "}"
-PropertyAssignmentList <- PropertyAssignment (space* "," space* PropertyAssignment)* space* ","?
+ObjectLiteral <- "{" PropertyAssignmentList? "}"
+PropertyAssignmentList <- PropertyAssignment ( "," PropertyAssignment)* ","?
+PropertyAssignment <- "[" Expression "]" ":" AssignmentExpression
+                    / "..." AssignmentExpression
+                    / AsyncPrefix? "*"? "[" Expression "]" TypeParameters? "(" FormalParameterList? ")" TypeAnnotation? Block
+                    / AsyncPrefix? "*"? PropertyName TypeParameters? "(" FormalParameterList? ")" TypeAnnotation? Block
+                    / PropertyName ":" AssignmentExpression
+                    / "get" PropertyName "(" ")" TypeAnnotation? Block
+                    / "set" PropertyName "(" FormalParameterList? ")" Block
+                    / Identifier
 
 // Type annotations (: Type)
 
-TypeAnnotation <- space* ":" space* AssertsKw space* Identifier (space* IsKw space* TypeExpr)?
-               / space* ":" space* Identifier space* IsKw space* TypeExpr
-               / space* ":" space* TypeExpr
+TypeAnnotation <- ":" AssertsKw Identifier ( IsKw TypeExpr)?
+               / ":" Identifier IsKw TypeExpr
+               / ":" TypeExpr
 AssertsKw <- "asserts" !IdentifierPart
 IsKw <- "is" !IdentifierPart
 
 // Type expressions
 
 TypeExpr <- TypeConditional
-TypeConditional <- TypeUnion (space* ExtendsKw space* TypeUnion space* "?" space* TypeExpr space* ":" space* TypeExpr)?
-TypeUnion <- ("|" space*)? TypeIntersection (space* "|" space* TypeIntersection)*
-TypeIntersection <- TypePostfix (space* "&" space* TypePostfix)*
-TypePostfix <- TypePrefix (space* "[" space* TypeExpr space* "]" / space* "[]")*
-TypePrefix <- InferKw Identifier (space* ExtendsKw space* TypeExpr)?
-            / (KeyofKw / TypeofKw / ReadonlyKw / UniqueKw) space* TypePrefix
+TypeConditional <- TypeUnion ( ExtendsKw TypeUnion "?" TypeExpr ":" TypeExpr)?
+TypeUnion <- ("|" )? TypeIntersection ( "|" TypeIntersection)*
+TypeIntersection <- TypePostfix ( "&" TypePostfix)*
+TypePostfix <- TypePrefix ( "[" TypeExpr "]" / "[]")*
+TypePrefix <- InferKw Identifier ( ExtendsKw TypeExpr)?
+            / (KeyofKw / TypeofKw / ReadonlyKw / UniqueKw) TypePrefix
             / TypePrimary
 
-TypePrimary <- TypeParen
+TypePrimary <- ConstructType
+             / TypeParen
              / TypeTuple
              / TypeObject
+             / ImportType
+             / QualifiedTypeName
              / TemplateLiteral
              / StringLiteral
+             / "-" NumericLiteral
              / NumericLiteral
              / ("true" / "false") !IdentifierPart
              / "null" !IdentifierPart
@@ -230,40 +279,57 @@ TypePrimary <- TypeParen
              / "object" !IdentifierPart
              / "this" !IdentifierPart
              / "..." TypeExpr
-             / TypeName TypeArguments? (space* "[]")*
+             / TypeName TypeArguments? ( "[]")*
 
-TypeParen <- "(" space* TypeParamsList? space* ")" space* "=>" space* AssertsKw space* Identifier (space* IsKw space* TypeExpr)?
-           / "(" space* TypeParamsList? space* ")" space* "=>" space* Identifier space* IsKw space* TypeExpr
-           / "(" space* TypeParamsList? space* ")" space* "=>" space* TypeExpr
-           / "(" space* TypeExpr space* ")"
+QualifiedTypeName <- IdentifierName ("." IdentifierName)+ TypeArguments? ("[]")*
 
-TypeTuple <- "[" space* (TypeTupleElement (space* "," space* TypeTupleElement)* space* ","?)? space* "]"
-TypeTupleElement <- "..."? (Identifier "?"? space* ":" space*)? TypeExpr "?"?
+ImportType <- "import" !IdentifierPart "(" StringLiteral ")" ( "." IdentifierName)* TypeArguments?
+ConstructType <- AbstractKw? NewKw TypeParameters? "(" TypeParamsList? ")" "=>" TypeExpr
+AbstractKw <- "abstract" !IdentifierPart
+NewKw <- "new" !IdentifierPart
 
-TypeObject <- "{" space* TypeObjectMembers? space* "}"
-TypeObjectMembers <- TypeObjectMember (space* (";" / ",") space* TypeObjectMember)* space* (";" / ",")?
-TypeObjectMember <- "readonly"? space* TypeMappedKey
-                  / "readonly"? space* ("[" space* Identifier space* "in" space* TypeExpr (space* "as" space* TypeExpr)? space* "]") space* "?"? space* ":" space* TypeExpr
-                  / "readonly"? space* ("[" space* Identifier space* ":" space* TypeExpr space* "]") space* ":" space* TypeExpr
-                  / "readonly"? space* ("[" space* AssignmentExpression space* "]") space* "?"? space* ":" space* TypeExpr
-                  / "readonly"? space* (IdentifierName / StringLiteral / NumericLiteral) space* "?"? space* ":" space* TypeExpr
-                  / "readonly"? space* (IdentifierName / StringLiteral / NumericLiteral) space* "?"? TypeParameters? space* "(" space* TypeParamsList? space* ")" space* ":" space* TypeExpr
-                  / "(" space* TypeParamsList? space* ")" space* ":" space* TypeExpr
-                  / "new" space* "(" space* TypeParamsList? space* ")" space* ":" space* TypeExpr
-TypeMappedKey <- "[" space* Identifier space* "in" space* TypeExpr space* "]" space* "?"? space* ":" space* TypeExpr
+TypeParen <- TypeParameters "(" TypeParamsList? ")" "=>" AssertsKw Identifier ( IsKw TypeExpr)?
+           / TypeParameters "(" TypeParamsList? ")" "=>" TypeExpr
+           / "(" TypeParamsList? ")" "=>" AssertsKw Identifier ( IsKw TypeExpr)?
+           / "(" TypeParamsList? ")" "=>" Identifier IsKw TypeExpr
+           / "(" TypeParamsList? ")" "=>" TypeExpr
+           / "(" TypeExpr ")"
 
-TypeParamsList <- TypeParam (space* "," space* TypeParam)* space* ","? space*
-TypeParam <- "..." space* (Identifier / BindingPattern) TypeAnnotation?
+TypeTuple <- "[" (TypeTupleElement ( "," TypeTupleElement)* ","?)? "]"
+TypeTupleElement <- "..."? (Identifier "?"? ":" )? TypeExpr "?"?
+
+TypeObject <- "{" TypeObjectMembers? "}"
+TypeObjectMembers <- TypeObjectMember ( (";" / ",") TypeObjectMember)* (";" / ",")?
+TypeObjectMember <- "get" (IdentifierName / StringLiteral / NumericLiteral) "(" ")" ":" TypeExpr
+                  / TypeParameters "(" TypeParamsList? ")" ":" TypeExpr
+                  / "[" AssignmentExpression "]" TypeParameters? "(" TypeParamsList? ")" ":" TypeExpr
+                  / (IdentifierName / StringLiteral / NumericLiteral) "?"? ":" TypeExpr
+                  / MappedReadonly? ("[" Identifier "in" TypeExpr ( "as" TypeExpr)? "]") MappedOptional? ":" TypeExpr
+                  / "readonly"? ("[" Identifier ":" TypeExpr "]") ":" TypeExpr
+                  / "readonly"? ("[" AssignmentExpression "]") "?"? ":" TypeExpr
+                  / "readonly"? (IdentifierName / StringLiteral / NumericLiteral) "?"? ":" TypeExpr
+                  / "readonly"? (IdentifierName / StringLiteral / NumericLiteral) "?"? TypeParameters? "(" TypeParamsList? ")" ":" TypeExpr
+                  / "(" TypeParamsList? ")" ":" TypeExpr
+                  / "new" "(" TypeParamsList? ")" ":" TypeExpr
+MappedReadonly <- ("+" / "-")? "readonly" !IdentifierPart
+MappedOptional <- ("+" / "-")? "?"
+
+TypeParamsList <- TypeParam ( "," TypeParam)* ","?
+TypeParam <- ThisParameter
+           / "..." (Identifier / BindingPattern) TypeAnnotation?
            / (Identifier / BindingPattern) "?"? TypeAnnotation?
 
 TypeName <- IdentifierName ("." IdentifierName)*
-TypeArguments <- "<" space* TypeExpr (space* "," space* TypeExpr)* space* ">"
-TypeExprList <- TypeExpr (space* "," space* TypeExpr)*
+TypeArguments <- "<" TypeExpr ( "," TypeExpr)* ">"
+TypeExprList <- TypeExpr ( "," TypeExpr)*
 
 // Generic type parameters
 
-TypeParameters <- "<" space* TypeParameterDecl (space* "," space* TypeParameterDecl)* space* ","? space* ">"
-TypeParameterDecl <- Identifier (space* ExtendsKw space* TypeExpr)? (space* "=" space* TypeExpr)?
+TypeParameters <- "<" TypeParameterDecl ( "," TypeParameterDecl)* ","? ">"
+TypeParameterDecl <- (ConstKw / TypeVariance)? Identifier ( ExtendsKw TypeExpr)? ( "=" TypeExpr)?
+TypeVariance <- InKw ( OutKw)? / OutKw
+InKw <- "in" !IdentifierPart
+OutKw <- "out" !IdentifierPart
 
 // Type expression keywords
 

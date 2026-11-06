@@ -7,6 +7,7 @@
 @import Script, Program, Statement, Block, FunctionDeclaration, FunctionExpression, VariableStatement, IfStatement, SwitchStatement, TryStatement, ThrowStatement, ReturnStatement, BreakStatement, ContinueStatement, WithStatement, DebuggerStatement, LabelledStatement, ExpressionStatement, EmptyStatement, StatementTerminator, IterationStatement, ForInRHS, ForInit, ForHeaderRaw, VariableDeclaration, FormalParameter, AssignmentExpression, PrimaryExpression, Keyword, LeftHandSideExpression, Expression, RelationalExpression, ShiftExpression, MultiplicativeExpression, UnaryExpression, PostfixExpression, Literal, PropertyAssignment, space, IdentifierPart, BlockComment, LineComment, LineTerminator, StringLiteral from "./es5.peg"
 
 Script <- Program
+Spacing <- space*
 Program <- HashbangComment? space* (Statement space*)* EOF
 HashbangComment <- #("#!" (!LineTerminator .)*)
 
@@ -37,9 +38,12 @@ Statement <- Block
 
 // Modules — import / export
 
-ImportDeclaration <- ImportKw ImportClause FromClause StatementTerminator
-                   / ImportKw StringLiteral StatementTerminator
+ImportDeclaration <- ImportKw ImportClause FromClause ImportAttributes? StatementTerminator
+                   / ImportKw StringLiteral ImportAttributes? StatementTerminator
 ImportKw <- "import" !IdentifierPart
+ImportAttributes <- ("with" / "assert") !IdentifierPart "{" ImportAttributeList? "}"
+ImportAttributeList <- ImportAttribute ("," ImportAttribute)* ","?
+ImportAttribute <- IdentifierName ":" StringLiteral
 
 ImportClause <- Identifier (space* "," space* NamedImports)?
               / Identifier (space* "," space* NamespaceImport)?
@@ -102,8 +106,11 @@ IterationStatement <- "for" space* "await"? space* "(" space* (#("var" !Identifi
 VariableDeclaration <- (Identifier / BindingPattern) Initialiser?
 
 BindingPattern <- ObjectBindingPattern / ArrayBindingPattern
-ObjectBindingPattern <- "{" (ObjectBindingPattern / ArrayBindingPattern / !"}" .)* "}"
-ArrayBindingPattern <- "[" (ObjectBindingPattern / ArrayBindingPattern / !"]" .)* "]"
+ObjectBindingPattern <- "{" (ObjectBindingPattern / ArrayBindingPattern / StringLiteral / TemplateLiteral / BlockComment / LineComment / !"}" .)* "}"
+ArrayBindingPattern <- "[" (ObjectBindingPattern / ArrayBindingPattern / StringLiteral / TemplateLiteral / BlockComment / LineComment / !"]" .)* "]"
+
+Catch <- "catch" !IdentifierPart "(" (BindingPattern / Identifier) ")" Block
+       / "catch" !IdentifierPart Block
 
 // Decorators (ES2023+)
 
@@ -216,7 +223,7 @@ Literal <- NullLiteral / BooleanLiteral / NumericLiteral / StringLiteral / Templ
 TemplateLiteral <- #("`" TemplateChunk* "`")
 TemplateChunk <- TemplateEscape / TemplateSubstitution / !"`" .
 TemplateEscape <- "\\" .
-TemplateSubstitution <- "${" TemplateExpressionChunk* "}"
+TemplateSubstitution <- #("${" (Whitespace* RegularExpressionLiteral TemplateExpressionChunk* / TemplateExpressionChunk*) "}")
 TemplateExpressionChunk <- TemplateSubstitution / TemplateLiteral / LineComment / BlockComment / StringLiteral / "{" TemplateExpressionChunk* "}" / TemplateRegexCtx / !("}" / "/") . / "/"
 TemplateRegexCtx <- TemplateRegexTrigger TemplateSlashExpr?
 TemplateRegexTrigger <- "return" !IdentifierPart / "case" !IdentifierPart / "typeof" !IdentifierPart

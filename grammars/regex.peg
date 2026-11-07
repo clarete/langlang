@@ -1,16 +1,16 @@
 // https://pkg.go.dev/regexp/syntax
 
-Regexp <- Expression
+Regexp <- Expression EOF
 
 // Composites
 
-Expression <- Concatenation
+Expression <- Alternative
 
 // xy  x followed by y
-Concatenation <- Alternative*
+Concatenation <- Suffix*
 
 // x|y  x or y (prefer x)
-Alternative <- Suffix ('|' Suffix)*
+Alternative <- Concatenation ('|' Concatenation)*
 
 
 // Repetitions
@@ -28,8 +28,12 @@ Alternative <- Suffix ('|' Suffix)*
 // x{n,}?         n or more x, prefer fewer
 // x{n}?          exactly n x
 Suffix  <- Primary (('*' / '+' / '?' / Counted) '?'?)?
-Counted <- '{' Digit (',' Digit?)? '}'
-Digit   <- [0-9]+
+Counted <- '{' CountedNumber (',' CountedNumber?)? '}'
+CountedNumber <- '1000' / [1-9] [0-9]? [0-9]? / '0'
+// Go treats malformed repetitions as literal text, but rejects a
+// well-formed repetition when its count is too large.
+WellFormedRepeat <- '{' RepeatInteger (',' RepeatInteger?)? '}'
+RepeatInteger <- '0' ![0-9] / [1-9] [0-9]*
 Primary <- Any
          / CharClass
          / Escape
@@ -37,6 +41,7 @@ Primary <- Any
          / Anchor
          / Literal
          / '(?P<' Name '>' Expression ')'
+         / '(?<' Name '>' Expression ')'
          / '(?:' Expression ')'
          / '(?' Flags ':' Expression ')'
          / '(?' Flags ')'
@@ -46,9 +51,11 @@ Primary <- Any
 
 // [xyz]          character class
 // [^xyz]         negated character class
-Class <- '[' Negate? (Range / Char)+ ']'
+Class <- '[' Negate? (']' (Range / ClassChar)* / (Range / ClassChar)+) ']'
 
-Char <- #(Escape / !']' .)
+ClassChar <- PosixClass / Char
+Char <- #(ClassEscape / !(']' / '\\' / '[:') .)
+ClassEscape <- !('\\' [bBAzQ]) Escape
 
 // Perl character classes (all ASCII-only):
 //
@@ -63,11 +70,24 @@ Char <- #(Escape / !']' .)
 // \P{Foo}        negated Unicode character class Foo
 //
 // \b  \B  \.  \+  \\  etc.  escaped meta-characters
-Escape <- '\\' [pP] '{' [a-zA-Z]+ '}'
-        / '\\' .
+Escape <- '\\' [pP] ('{' '^'? UnicodePropertyName '}' / [a-zA-Z])
+        / '\\' [dDsSwWbBAz]
+        / '\\' [afnrtv]
+        / '\\' ('0' [0-7]? [0-7]? / [1-7] [0-7] [0-7]?)
+        / '\\' 'x' ('{' HexCodePoint '}' / HexDigit HexDigit)
+        / '\\' 'Q' ((!'\\E' .)+ ('\\E' / EOF) / '\\E' !('*' / '+' / '?' / WellFormedRepeat) / EOF)
+        / '\\' ![a-zA-Z0-9] [\u{0}-\u{7F}]
 
-Literal  <- (!MetaChar .)+
-MetaChar <- '.' / '|' / '\\' / '(' / ')' / '[' / ']' / '^' / '$' / '*' / '+' / '?' / '{' / '}'
+// Go ignores underscores, spaces, and hyphens in Unicode property names.
+// The spelling is checked here; table membership is a semantic check.
+UnicodePropertyName <- [ _-]* [a-zA-Z] [a-zA-Z_ -]*
+
+// Go limits braced hex escapes to U+10FFFF; leading zeroes are allowed.
+HexCodePoint <- '0'* ('10' HexDigit HexDigit HexDigit HexDigit / [1-9a-fA-F] HexDigit? HexDigit? HexDigit? HexDigit?) / '0'+
+HexDigit <- [0-9a-fA-F]
+
+Literal  <- !MetaChar . / !WellFormedRepeat '{' / '}'
+MetaChar <- '.' / '|' / '\\' / '(' / ')' / '[' / '^' / '$' / '*' / '+' / '?' / '{' / '}'
 
 // A-Z            character range (inclusive)
 Range <- Char '-' Char
@@ -84,7 +104,8 @@ Negate <- '^'
 // ^  $            anchors
 Anchor <- '^' / '$'
 
-CharClass <- '[[:' CharClassName ':]]'
+CharClass <- '[' PosixClass ']'
+PosixClass <- '[:' '^'? CharClassName ':]'
 
 CharClassName <- "alnum"  //    alphanumeric (== [0-9A-Za-z])
                / "alpha"  //    alphabetic (== [A-Za-z])
@@ -105,7 +126,10 @@ CharClassName <- "alnum"  //    alphanumeric (== [0-9A-Za-z])
 Any   <- '.'
 
 // (?i)  (?m)  (?s)  (?U)  (?-i)  etc.
-Flags <- [imsU-]+
+Flags <- [imsU]+ ('-' [imsU]+)? / '-' [imsU]+
 
-// (?P<name>...)  named capturing group
-Name <- [a-zA-Z_][a-zA-Z0-9_]*
+// (?P<name>...) and (?<name>...)  named capturing groups
+Name <- [a-zA-Z0-9_]+
+
+// Regex whitespace is significant, so disable automatic spacing insertion.
+Spacing <- ''

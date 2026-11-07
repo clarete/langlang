@@ -28,6 +28,17 @@ var literalCases = []regexCase{
 	{"abc", true},
 	{"hello", true},
 	{"AbCdEf", true},
+	{"{", true},
+	{"}", true},
+	{"a{,3}", true},
+	{"a{,3}?", true},
+	{"a{0001}", true},
+	{"x{1001", true},
+	{"a ", true},
+	{" a", true},
+	{"a b", true},
+	{"a]b", true},
+	{"[a-z]]", true},
 }
 
 var dotCases = []regexCase{
@@ -51,12 +62,17 @@ var quantifierCases = []regexCase{
 	{"a{3}?", true},
 	{"a{3,5}?", true},
 	{"a{3,}?", true},
+	{" {4}", true},
+	{"\n{3,}", true},
 }
 
 var alternationCases = []regexCase{
 	{"a|b", true},
 	{"abc|def", true},
 	{"a|b|c", true},
+	{"a|", true},
+	{"|a", true},
+	{"|", true},
 }
 
 var groupCases = []regexCase{
@@ -76,6 +92,8 @@ var charClassCases = []regexCase{
 	{"[abc]", true},
 	{"[a-zA-Z]", true},
 	{"[^abc]", true},
+	{"[]a]", true},
+	{"[^]]", true},
 }
 
 var posixClassCases = []regexCase{
@@ -93,6 +111,8 @@ var posixClassCases = []regexCase{
 	{"[[:upper:]]", true},
 	{"[[:word:]]", true},
 	{"[[:xdigit:]]", true},
+	{"[[:alpha:]0-9]", true},
+	{"[[:^digit:]]", true},
 }
 
 var perlEscapeCases = []regexCase{
@@ -108,6 +128,16 @@ var unicodePropCases = []regexCase{
 	{`\p{L}`, true},
 	{`\P{L}`, true},
 	{`\p{N}`, true},
+	{`\p{^Braille}`, true},
+	{`\P{^Braille}`, true},
+	{`[\p{^Braille}]`, true},
+	{`[\P{^Braille}]`, true},
+	{`\p{Uppercase_Letter}`, true},
+	{`\p{upper case-let ter}`, true},
+	{`\p{__upper case-let ter}`, true},
+	{`\p{Canadian_Aboriginal}`, true},
+	{`\p{^Any}`, true},
+	{`\p{^Assigned}`, true},
 }
 
 var anchorCases = []regexCase{
@@ -120,10 +150,15 @@ var specialGroupCases = []regexCase{
 	{`(?:abc)`, true},
 	{`(?i)abc`, true},
 	{`(?P<name>abc)`, true},
+	{`(?<name>abc)`, true},
+	{`(?P<1>abc)`, true},
+	{`(?<1>abc)`, true},
 	{`(?i:abc)`, true},
 	{`(?-s:.)`, true},
 	{`(?-s:.+)`, true},
 	{`(?im:foo)`, true},
+	{`(?i-m:foo)`, true},
+	{`(?-i:foo)`, true},
 }
 
 var digitLiteralCases = []regexCase{
@@ -135,6 +170,14 @@ var escapedMetaCases = []regexCase{
 	{`\+`, true},
 	{`\.`, true},
 	{`\\`, true},
+	{`\123`, true},
+	{`\x7F`, true},
+	{`\x{10FFFF}`, true},
+	{`\x{000000}`, true},
+	{`\x{0000010FFFF}`, true},
+	{`\Q(a+b)\E`, true},
+	{`\Q\E`, true},
+	{`\Qabc`, true},
 }
 
 var combinedCases = []regexCase{
@@ -207,6 +250,136 @@ func TestRegexGrammarDifferential(t *testing.T) {
 					}
 				})
 			}
+		})
+	}
+}
+
+func TestRegexRequiresEndOfInput(t *testing.T) {
+	matcher, err := langlang.MatcherFromFilePath(grammarPath)
+	require.NoError(t, err)
+
+	_, err = syntax.Parse(`a)`, syntax.Perl|syntax.ClassNL)
+	require.Error(t, err)
+	_, _, err = matcher.Match([]byte(`a)`))
+	require.Error(t, err)
+}
+
+func TestRegexOperatorPrecedence(t *testing.T) {
+	matcher, err := langlang.MatcherFromFilePath(grammarPath)
+	require.NoError(t, err)
+
+	for _, tc := range []struct {
+		pattern        string
+		concatenations []string
+		suffixes       []string
+	}{
+		{"ab*", []string{"ab*"}, []string{"a", "b*"}},
+		{"ab|cd", []string{"ab", "cd"}, []string{"a", "b", "c", "d"}},
+		{"a|bc*", []string{"a", "bc*"}, []string{"a", "b", "c*"}},
+		{"(ab)*c", []string{"(ab)*c", "ab"}, []string{"(ab)*", "a", "b", "c"}},
+	} {
+		t.Run(tc.pattern, func(t *testing.T) {
+			tree, n, err := matcher.Match([]byte(tc.pattern))
+			require.NoError(t, err)
+			require.Equal(t, len(tc.pattern), n)
+
+			root, ok := tree.Root()
+			require.True(t, ok)
+			var concatenations, suffixes []string
+			tree.Visit(root, func(id langlang.NodeID) bool {
+				if tree.Type(id) == langlang.NodeType_Node {
+					switch tree.Name(id) {
+					case "Concatenation":
+						concatenations = append(concatenations, tree.Text(id))
+					case "Suffix":
+						suffixes = append(suffixes, tree.Text(id))
+					}
+				}
+				return true
+			})
+			require.Equal(t, tc.concatenations, concatenations)
+			require.Equal(t, tc.suffixes, suffixes)
+		})
+	}
+}
+
+func TestRegexRejectsInvalidEscapes(t *testing.T) {
+	matcher, err := langlang.MatcherFromFilePath(grammarPath)
+	require.NoError(t, err)
+
+	for _, pattern := range []string{`\q`, `\j`, `[\q]`, `\1`, `[\1]`, `[\b]`, `[\Q\E]`, `\é`, `[\é]`, `\p{_}`, `\P{^_}`, `[\p{_}]`, `\x{110000}`, `[\x{110000}]`, `\x{FFFFFF}`} {
+		t.Run(pattern, func(t *testing.T) {
+			_, err := syntax.Parse(pattern, syntax.Perl|syntax.ClassNL)
+			require.Error(t, err, "regexp/syntax unexpectedly accepted the pattern")
+
+			_, n, err := matcher.Match([]byte(pattern))
+			require.True(t, err != nil || n != len(pattern), "grammar accepted invalid escape %q", pattern)
+		})
+	}
+}
+
+func TestRegexRejectsInvalidClassesAndFlags(t *testing.T) {
+	matcher, err := langlang.MatcherFromFilePath(grammarPath)
+	require.NoError(t, err)
+
+	for _, pattern := range []string{`[[:bogus:]]`, `(?--i:a)`, `(?i-:a)`, `(?-:a)`} {
+		t.Run(pattern, func(t *testing.T) {
+			_, err := syntax.Parse(pattern, syntax.Perl|syntax.ClassNL)
+			require.Error(t, err, "regexp/syntax unexpectedly accepted the pattern")
+
+			_, n, err := matcher.Match([]byte(pattern))
+			require.True(t, err != nil || n != len(pattern), "grammar accepted invalid pattern %q", pattern)
+		})
+	}
+}
+
+func TestRegexRejectsInvalidRepetitions(t *testing.T) {
+	matcher, err := langlang.MatcherFromFilePath(grammarPath)
+	require.NoError(t, err)
+
+	for _, pattern := range []string{
+		`x{1001}`, `x{9876543210}`, `x{1,9876543210}`,
+		`a{100000,}`, `\Q\E*`, `\Q\E+`, `\Q\E?`,
+	} {
+		t.Run(pattern, func(t *testing.T) {
+			_, err := syntax.Parse(pattern, syntax.Perl|syntax.ClassNL)
+			require.Error(t, err, "regexp/syntax unexpectedly accepted the pattern")
+
+			_, n, err := matcher.Match([]byte(pattern))
+			require.True(t, err != nil || n != len(pattern), "grammar accepted invalid repetition %q", pattern)
+		})
+	}
+}
+
+func TestRegexCountedRepetitionBoundary(t *testing.T) {
+	matcher, err := langlang.MatcherFromFilePath(grammarPath)
+	require.NoError(t, err)
+
+	for _, tc := range []struct {
+		pattern string
+		counted bool
+	}{
+		{`a{1000}`, true},
+		{`a{,3}`, false},
+		{`a{0001}`, false},
+	} {
+		t.Run(tc.pattern, func(t *testing.T) {
+			_, err := syntax.Parse(tc.pattern, syntax.Perl|syntax.ClassNL)
+			require.NoError(t, err)
+
+			tree, n, err := matcher.Match([]byte(tc.pattern))
+			require.NoError(t, err)
+			require.Equal(t, len(tc.pattern), n)
+			root, ok := tree.Root()
+			require.True(t, ok)
+			foundCounted := false
+			tree.Visit(root, func(id langlang.NodeID) bool {
+				if tree.Type(id) == langlang.NodeType_Node && tree.Name(id) == "Counted" {
+					foundCounted = true
+				}
+				return true
+			})
+			require.Equal(t, tc.counted, foundCounted)
 		})
 	}
 }
@@ -613,4 +786,3 @@ func BenchmarkRegexpSyntax(b *testing.B) {
 		})
 	}
 }
-

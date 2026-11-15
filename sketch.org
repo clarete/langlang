@@ -576,59 +576,39 @@ Let's take the contrived example of a PEG for parsing PEGs:
   Char       <- #('\\' [nrt'"\[\]\\] / !'\\' .)
 #+end_src
 
-Terminal expressions describe spelling; named rule calls describe
-structure.  A definition made entirely of terminal expressions
-captures its match as one string.  That includes concatenation,
-choices, repetition, optional, and predicates.  Here ~Identifier~ and
-~Char~ each have one string child, including the original spelling of
-an escape.
-
-Calls to named rules keep their nodes.  ~Literal~ therefore keeps its
-quotes and a sequence of ~Char~ nodes.  Repetitions and optionals in
-structural definitions keep their boundaries, including empty results.
-
-Explicit ~{ e }~ also requests structure.  Predicates add no children.
-A rule reference outside a predicate makes the definition structural,
-including a reference used as the target of ~^~.  This applies even
-when recovery does not run.  The classification and exact-tree
-examples are in [[./docs/output-tree-shape.org][the output tree shape document]].
-
-The ~#~ operator only controls automatic whitespace injection within
-its expression.  It does not change captures, and an ordinary rule
-call keeps its definition's own spacing policy.
-
 For a small example, put ~G <- 'a' / 'b'~ in ~example.peg~ and run:
 
 #+begin_src sh
 langlang -grammar smol-peg.peg -input example.peg --disable-capture-spaces
 #+end_src
 
-Under these capture rules, the output tree looks like the following.
-Notice the named ~Sequence~ rule and the ~Sequence[...]~ container are
-different things:
+The output tree looks like the following:
 
 #+begin_example
   Grammar(Sequence[
     Definition(Identifier("G"), "<-",
       Expression(
         Sequence(Sequence[
-          Prefix(Sequence[],
-            Suffix(Primary(Literal("'", Sequence[Char("a")], "'")), Sequence[]))
+          Prefix(None,
+            Suffix(Primary(Literal("'", Sequence[Char("a")], "'")), None))
         ]),
         Sequence[
           Sequence["/", Sequence(Sequence[
-            Prefix(Sequence[],
-              Suffix(Primary(Literal("'", Sequence[Char("b")], "'")), Sequence[]))
+            Prefix(None,
+              Suffix(Primary(Literal("'", Sequence[Char("b")], "'")), None))
           ])]
         ]))
   ])
 #+end_example
 
-The idea is to have a pretty solid definition of the shape of the
-output tree.  Hopefully langlang provides good enough default shapes
-so we can keep it simple to operate without hundreds of small little
-knobs.  That shape is also what the matching side will have to match
-against, so the more stable the better.
+Notice the named ~Sequence~ rule and the ~Sequence[...]~ container are
+different things in the example above.
+
+The idea is to have [[./docs/output-tree-shape.org][a strict definition]] of the shape of the output
+tree (see the).  Hopefully langlang provides good enough default
+shapes so we can keep it simple to operate without hundreds of small
+little knobs.  That shape is also what the matching side will have to
+match against, so the more stable the better.
 
 **** Matching the output tree
 
@@ -799,14 +779,14 @@ that keeps errors visible.
   Sequence   <- Sequence{ { Prefix*:items } }
               -> Sequence(Items: items)
 
-  Prefix     <- Prefix{ { "&" } Suffix:s } -> And(Expr: s)
-              / Prefix{ { "!" } Suffix:s } -> Not(Expr: s)
-              / Prefix{ { }     Suffix:s } -> s
+  Prefix     <- Prefix{ Some{ Value: "&" } Suffix:s } -> And(Expr: s)
+              / Prefix{ Some{ Value: "!" } Suffix:s } -> Not(Expr: s)
+              / Prefix{ None{} Suffix:s } -> s
 
-  Suffix     <- Suffix{ Primary:p { "?" } } -> Optional(Expr: p)
-              / Suffix{ Primary:p { "*" } } -> ZeroOrMore(Expr: p)
-              / Suffix{ Primary:p { "+" } } -> OneOrMore(Expr: p)
-              / Suffix{ Primary:p { }     } -> p
+  Suffix     <- Suffix{ Primary:p Some{ Value: "?" } } -> Optional(Expr: p)
+              / Suffix{ Primary:p Some{ Value: "*" } } -> ZeroOrMore(Expr: p)
+              / Suffix{ Primary:p Some{ Value: "+" } } -> OneOrMore(Expr: p)
+              / Suffix{ Primary:p None{} } -> p
 
   Primary    <- Primary{ Identifier:x }         -> Identifier(Name: x)
               / Primary{ "(" Expression:e ")" } -> e

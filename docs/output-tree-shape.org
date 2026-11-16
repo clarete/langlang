@@ -7,26 +7,66 @@ describe the more detailed construction rules.
 
 * Values and Slots
 
-A CST contains four kinds of values:
+The CST value universe contains text, sequences, and nominal struct values:
 
 #+begin_src peg
   type Value enum {
     Text(value string)
-    Node(name string, children []Value)
     Sequence(values []Value)
-    Error(label string, message string, children []Value)
+    Constructor(type ConstructorId, fields []Field)
   }
 #+end_src
 
- * ~Text~ is a Unicode string, and is constructed from matching text.
- * A ~Node~ has a name and an ordered list of children and is
-   constructed from matching an entire PEG Definition.  ~Group(x, y)~
-   is shorthand for ~Node("Group", [x, y])~.
+ * ~Text~ is a Unicode string, constructed from matching text.
  * A ~Sequence~ has an ordered list of elements; it can hold a fixed
    group, such as a pair, or a list of any length. Each child slot
    holds one value.
- * An ~Error~ records a recovery label, its message, and the ordered
-   children produced by the recovery expression.
+ * A ~Constructor~ carries a resolved nominal identity and named payload
+   fields. Each ~Field~ is a name/value pair. This represents every struct,
+   including built-in structs and the alternatives of sum types.
+
+Automatic capture and successful recovery construct ordinary built-in structs:
+
+#+begin_src langlang
+  type Node struct {
+    Name     string
+    Children []Value
+  }
+
+  type Error struct {
+    Label    string
+    Message  string
+    Children []Value
+  }
+#+end_src
+
+~Node~ and ~Error~ have no dedicated cases in ~Value~. They use the same
+construction, field matching, and traversal as user-declared structs. The
+parser determines when to construct them. A rule name is data in ~Node.Name~;
+each rule does not introduce a new nominal struct type. Source regions remain
+metadata, not fields in these declarations. An ~Error~ value is recovered
+data; a fatal parse outcome still propagates separately.
+
+For compact tree examples and formal rules, ~Node(R, xs)~ abbreviates
+~Node(Name: R, Children: xs)~, and ~Group(x, y)~ abbreviates
+~Node(Name: "Group", Children: [x, y])~. Likewise, ~Error(L, m, xs)~
+abbreviates ~Error(Label: L, Message: m, Children: xs)~. These are ordinary
+constructor applications, not additional value forms. The Lean models use
+~CST.Node~ and ~CST.Error~ as their resolved nominal identities; a different
+declaration with the same printed name has a different identity.
+
+~Option<T>~ is a standard sum of ordinary constructors: ~None~ has no
+fields, and ~Some<T>~ has exactly one field, ~Value: T~. In the examples,
+~None~ abbreviates ~Constructor(Option.None, [])~, and ~Some(v)~ abbreviates
+~Constructor(Option.Some, [(Value, v)])~. These qualified names denote
+resolved nominal identities, not captured rule names. A ~Some~ payload may
+itself be a sequence or another constructor value.
+
+This specifies the constructor signatures, not final generic declaration
+syntax. ~Option<T> = None | Some<T>~ uses the same sum and struct mechanisms
+as other declared types. The parser's ~?~ operator chooses these standard
+constructors; the value representation and its traversal need no
+~Option~-specific cases.
 
 * Expression and rule output
 
@@ -47,14 +87,15 @@ helpers, and applies to every alternative, not just the chosen branch.
 
 Joining is a definition-level decision.  It does not merge text regions
 inside a structural definition.  An empty expression, a bare predicate,
-and the builtin EOF marker produce no slots.  Repetition and optional
-around a zero-slot expression still create their usual containers.
+and the builtin EOF marker produce no slots. Repetition around a zero-slot
+expression still has its collection boundary;
+a successful optional wraps the packed zero-slot result as ~Some(Sequence[])~.
 
 Within structural definitions, concatenation keeps child slots in order.
 It adds no sequence around them and does not merge neighboring text values.
 
-Sequences come from repetitions, optional, explicit groups, and
-occurrence packing.
+Sequences come from repetitions, explicit groups, and occurrence packing.
+Optional contributes an ~Option~ boundary around its packed result.
 
 Parentheses only group the grammar, so ~(A B) C~ and ~A (B C)~ have
 the same slots.  In other words, ~{ e }~ creates a structural sequence
@@ -203,7 +244,7 @@ The empty body after ~<-~ is different from the empty literal ~''~.
 | ~R <- ''~                   | ~""~   | ~R(Text(""))~                                            |
 | ~R <- EOF~                  | ~""~   | ~R()~                                                    |
 | ~R <- !A~                   | ~""~   | ~R()~                                                    |
-| ~R <- (!A)?~                | ~""~   | ~R(Sequence[Sequence[]])~                                |
+| ~R <- (!A)?~                | ~""~   | ~R(Some(Sequence[]))~                                    |
 | ~R <- ''?~                  | ~""~   | ~R(Text(""))~                                            |
 | ~R <- 'a'*~                 | ~""~   | ~R(Text(""))~                                            |
 | ~R <- 'a'*~                 | ~"aa"~ | ~R(Text("aa"))~                                          |
@@ -214,15 +255,16 @@ The empty body after ~<-~ is different from the empty literal ~''~.
 | ~R <- 'a' EOF~              | ~"a"~  | ~R(Text("a"))~                                           |
 | ~R <- B~                    | ~"b"~  | ~R(B(Text("b")))~                                        |
 | ~R <- A*~                   | ~""~   | ~R(Sequence[])~                                          |
-| ~R <- A?~                   | ~"a"~  | ~R(Sequence[A(Text("a"))])~                              |
+| ~R <- A?~                   | ~"a"~  | ~R(Some(A(Text("a"))))~                              |
 | ~R <- 'a'* B~               | ~"aab"~ | ~R(Sequence[Text("a"), Text("a")], B(Text("b")))~        |
 | ~R <- { 'a' 'b' }~          | ~"ab"~ | ~R(Sequence[Text("a"), Text("b")])~                      |
 | ~R <- { 'a'* }~             | ~""~   | ~R(Sequence[Sequence[]])~                                |
 | ~R <- #('a' 'b')~           | ~"ab"~ | ~R(Text("ab"))~                                          |
 
 In ~(!A)?~, the successful predicate has no slots.  Occurrence packing
-therefore creates an empty sequence, and optional collects that one
-occurrence.  In ~'a' / &EOF~, the terminal in the first alternative
+therefore creates an empty sequence, and optional wraps it in ~Some~.
+Failure would produce ~None~, which is a different value. In ~'a' / &EOF~,
+the terminal in the first alternative
 makes the whole definition text, even when the predicate branch wins.
 Neither result is chosen by inspecting how many children were captured.
 
@@ -249,7 +291,7 @@ succeeds without progress; joining does not relax that requirement.
 | ~a b~                                | Slots of ~a~, followed by slots of ~b~          |
 | ~a / b~                              | Slots of the first successful branch            |
 | ~e*~, ~e+~                           | One sequence of packed occurrences              |
-| ~e?~                                 | One sequence with zero or one packed occurrence |
+| ~e?~                                 | ~None~ or ~Some~ containing one packed occurrence |
 | ~&e~, ~!e~, EOF                      | No child slots                                  |
 | Structural group ~{ e }~             | One sequence of the inner slots                 |
 | Whitespace suppression ~#e~          | Slots of ~e~                                    |
@@ -263,7 +305,8 @@ If the body always
 produces exactly one slot, save that value directly.  Otherwise, wrap
 the occurrence's slots in a sequence.  The compiler decides which rule
 applies before matching; it never decides from a runtime child count.
-Optional uses the same rule.
+Optional uses the same payload-packing rule, then wraps success in ~Some~;
+ordinary mismatch yields ~None~.
 
 For example, ~A*~ collects ~A~ nodes, while ~(A B)*~ collects pair
 sequences.  If a choice has branches with different slot counts, every
@@ -308,15 +351,30 @@ Group <- A* B*
   "abb" -> Group(Sequence[A], Sequence[B, B])
 #+end_example
 
-~?~ uses a zero-or-one sequence in structural construction, even for terminals:
+~?~ returns ~Option<element(shape(e))>~ in structural construction, including
+for terminals. This is the same result convention as transformer matching:
 
 #+begin_example
-'a'? on ""     -> Sequence[]
-'a'? on "a"    -> Sequence[Text("a")]
+'a'? on ""     -> None
+'a'? on "a"    -> Some(Text("a"))
 
-(A B)? on ""   -> Sequence[]
-(A B)? on "ab" -> Sequence[Sequence[A, B]]
+(A B)? on ""   -> None
+(A B)? on "ab" -> Some(Sequence[A, B])
+
+EOF? on ""    -> Some(Sequence[])  // success with zero slots
+('a'?)? on "" -> Some(None)        // inner optional succeeds with None
 #+end_example
+
+An optional always contributes one slot. The constructor records whether the
+body succeeded, independently of consumed length and payload size. Failure
+restores the input; fatal errors propagate instead of becoming ~None~. There
+is no implicit conversion between options and zero-or-one lists.
+
+Definition-level text joining is unchanged: ~Maybe <- 'a'?~ still returns
+~Maybe(Text(""))~ on empty input because the text definition captures its whole
+consumed spelling. To retain the structural optional, write ~Maybe <- { 'a'? }~,
+which returns ~Maybe(Sequence[None])~ on empty input. Raw expression output,
+structural-rule output, and whole-match text capture remain distinct boundaries.
 
 * Whitespace suppression
 
@@ -507,11 +565,16 @@ a structural definition preserves them.  Calls always keep their names.
 
 ** Tree equality
 
-Values are finite trees. Two text values are equal when their text is
-equal. Two named nodes are equal when their names and ordered children
-are equal. Two sequences are equal when their ordered elements are
-equal. Two error values are equal when their labels, messages, and
-ordered children are equal. Different value forms are unequal.
+Values are finite trees. Two text values are equal when their text is equal.
+Two sequences are equal when their ordered elements are equal. Two struct
+values are equal when their nominal identities and corresponding named field
+values are equal. This one rule covers ~Node~, ~Error~, ~Some~, ~None~, and
+user-declared structs. Different value forms or nominal identities are unequal.
+
+Thus node equality compares ~Name~ and ~Children~; recovery-error equality
+compares ~Label~, ~Message~, and ~Children~. ~Some~ requires equal payloads,
+and ~None~ differs from ~Some(Sequence[])~. A captured rule named ~"Some"~
+is still a ~Node~ whose ~Name~ is ~"Some"~, not an ~Option.Some~ value.
 
 Equality includes empty and singleton containers. For example,
 ~Text("a")~ differs from ~Sequence[Text("a")]~. Arena IDs and source
@@ -523,9 +586,10 @@ through ~text(region)~, so an implementation must preserve them too.
 
 ~shape(e)~ describes the possible ordered child slots of a successful
 match. ~Tuple<>~ has zero slots; ~Tuple<T>~ has one. ~concat~
-concatenates slots and distributes over alternatives. A named type
-~N(R)~ describes a node named ~R~ whose children conform to
-~Γ(R)~; this permits recursive type definitions.
+concatenates slots and distributes over alternatives. ~N(R)~ is a schema
+refinement of the built-in ~Node~ struct: ~Name~ has singleton type ~R~,
+and ~Children~ conforms to ~Γ(R)~. This permits recursive schema definitions
+without creating a new nominal struct type for each rule.
 
 #+begin_example
 shape(empty)        = Tuple<>
@@ -535,7 +599,7 @@ shape(a b)          = concat(shape(a), shape(b))
 shape(a / b)        = shape(a) | shape(b)
 shape(e*)           = Tuple<List<element(shape(e))>>
 shape(e+)           = Tuple<NonEmptyList<element(shape(e))>>
-shape(e?)           = Tuple<OptionalList<element(shape(e))>>
+shape(e?)           = Tuple<Option<element(shape(e))>>
 shape(&e)           = Tuple<>
 shape(!e)           = Tuple<>
 shape(EOF)          = Tuple<>
@@ -544,12 +608,13 @@ shape(precedence(e)) = shape(e)
 shape(group(e))     = Tuple<SequenceOf<shape(e)>>
 #+end_example
 
-~SequenceOf<S>~ contains children conforming to ~S~. Lists contain elements of their declared type; nonempty lists have at least one element, and optional lists have zero or one. A tuple has exactly its declared positions. A union accepts either alternative.
+~SequenceOf<S>~ contains children conforming to ~S~. Lists contain elements of their declared type; nonempty lists have at least one element. ~Option<T>~ is the sum ~None | Some(T)~; a present payload has type ~T~. A tuple has exactly its declared positions. A union accepts either alternative.
 
 If every alternative of shape ~S~ has exactly one slot, ~element(S)~ is the union of those slots' types and ~pack(S, [v]) = v~. Otherwise, ~element(S) = SequenceOf<S>~ and ~pack(S, children) = Sequence[children…]~. This includes zero-slot bodies. The compiler chooses the [[*Repetitions and Optionals][packing rule]] from ~S~, never from an execution's child count.
 
-For a label ~L~ with recovery body ~K(L)~, define ~Err(L)~ as an error
-value whose children conform to ~shape(K(L))~:
+For a label ~L~ with recovery body ~K(L)~, ~Err(L)~ refines the built-in
+~Error~ struct: ~Label~ is ~L~, ~Message~ is ~message(L)~, and ~Children~
+conforms to ~shape(K(L))~:
 
 #+begin_example
 shape(e^L) = shape(e) | Tuple<Err(L)>
@@ -579,7 +644,7 @@ may avoid constructing inner values when they are not needed.
 | ~a / b~                                       | Return ~a~'s result if it succeeds. Otherwise match ~b~ on the original input and return its result.                        |
 | ~e*~                                          | Use the repetition procedure below with minimum zero.                                                                       |
 | ~e+~                                          | Use the repetition procedure below with minimum one.                                                                        |
-| ~e?~                                          | Match ~e~ once. On success return ~Success(rest, [Sequence[pack(shape(e), children)]])~. On failure return ~Success(input, [Sequence[]])~. |
+| ~e?~                                          | Match ~e~ once. On success return ~Success(rest, [Some(pack(shape(e), children))])~. On ordinary failure return ~Success(input, [None])~; propagate fatal errors. |
 | ~&e~                                          | If ~e~ succeeds, return ~Success(input, [])~; otherwise fail.                                                               |
 | ~!e~                                          | If ~e~ fails, return ~Success(input, [])~; otherwise fail.                                                                  |
 | ~noSpacing(e)~                                | Return ~e~'s result unchanged, including its children and any failure. |
@@ -618,7 +683,7 @@ parenthesizing a concatenation does not change its output.
 
 *** Boundary correspondence
 
-A ~Sequence~, ~Node~, or ~Error~ boundary occurs in a successful value
+A ~Sequence~, ~Node~, ~Option~, or ~Error~ boundary occurs in a successful value
 only where the construction rules introduce one: a rule call,
 repetition/option, static occurrence packing, an explicit structural
 group, or successful [[*Error recovery][recovery]].  ~#~ introduces no boundary and
@@ -638,7 +703,7 @@ The manual argument is by induction on the successful execution:
 - Terminals construct text; empty expressions, EOF and predicates construct zero slots.
 - Structural rule calls wrap correctly shaped body children in the declared named node. Text rule calls wrap one consumed string. Recovery wraps correctly shaped recovery children in an error value.
 - Sequence concatenates correctly shaped slots; choice returns one allowed alternative.
-- Packing converts correctly shaped children into the declared element type. Repetition collects those elements into a list and enforces its minimum length; optional collects zero or one.
+- Packing converts correctly shaped children into the declared element type. Repetition collects those elements into a list and enforces its minimum length; optional wraps a packed success in ~Some~ or returns ~None~ on ordinary failure.
 - Structural groups preserve the inner shape within a sequence. Whitespace suppression passes through the body's output.
 
 This is a manual shape-soundness argument for the reference rules.
@@ -696,6 +761,10 @@ For the proof, exclude successful zero-width repetition iterations. Nonterminati
 
 ** Membership rules
 
+The ~Node~ and ~Error~ rules below are derived from ordinary struct membership:
+the nominal identity, field names, singleton metadata fields, and child-sequence
+type must all agree. They do not introduce primitive value or type forms.
+
 #+begin_example
 ───────────────────       ───────
 Text(t) ∈ Text             [] ⊨ ()
@@ -729,7 +798,18 @@ v₁ ∈ T, …, vₙ ∈ T
 Sequence([v₁, …, vₙ]) ∈ List<T>
 #+end_example
 
-The last rule includes ~n = 0~. Add ~n ≥ 1~ for ~NonEmptyList<T>~ and ~n ≤ 1~ for ~OptionalList<T>~. Value unions admit membership in either alternative, just as shape unions do. Tuple membership follows by concatenating singleton slots; exact length and order are preserved.
+The last rule includes ~n = 0~. Add ~n ≥ 1~ for ~NonEmptyList<T>~.
+Optional membership uses the standard sum constructors:
+
+#+begin_example
+──────────────────          v ∈ T
+None ∈ Option<T>             ──────────────────
+                            Some(v) ∈ Option<T>
+#+end_example
+
+Value unions admit membership in either alternative, just as shape unions do.
+Tuple membership follows by concatenating singleton slots; exact length and
+order are preserved. ~Some~ contains one value, possibly itself a sequence.
 
 ** Matching rules
 
@@ -848,11 +928,11 @@ Let ~S = shape(e)~ in all collection rules, including terminal repetitions.
 
 ⟨e, s⟩ ⇓ Failure
 ────────────────────────────────────
-⟨e?, s⟩ ⇓ Success(s, [Sequence([])])
+⟨e?, s⟩ ⇓ Success(s, [None])
 
 ⟨e, s⟩ ⇓ Success(r, xs)
 ─────────────────────────────────────────────
-⟨e?, s⟩ ⇓ Success(r, [Sequence([pack(S, xs)])])
+⟨e?, s⟩ ⇓ Success(r, [Some(pack(S, xs))])
 #+end_example
 
 There is no ordinary rule accepting a zero-width successful repetition iteration. In a well-formed execution it cannot occur; an implementation must reject or explicitly diagnose it. Optional permits zero-width success because it does not loop.
@@ -919,7 +999,7 @@ result. Those are exactly the two alternatives in its shape equation.
 
 *Packing.* If ~xs ⊨ S~, then ~pack(S, xs) ∈ element(S)~. When every alternative has one slot, membership gives ~xs = [v]~ and a permitted slot type for ~v~; packing returns that value. Otherwise, membership directly gives ~Sequence(xs) ∈ SequenceOf<S>~. In neither case is the packing policy selected from runtime length.
 
-*List extension.* If every value in ~vs~ belongs to ~T~ and ~v ∈ T~, then ~Sequence([v] ++ vs) ∈ List<T>~. The extended list is nonempty. Empty and singleton lists additionally satisfy the appropriate optional-list bounds.
+*List extension.* If every value in ~vs~ belongs to ~T~ and ~v ∈ T~, then ~Sequence([v] ++ vs) ∈ List<T>~. The extended list is nonempty. List cardinality does not encode optionality; ~Option~ uses its constructors.
 
 ** Shape soundness argument
 
@@ -973,7 +1053,10 @@ The same argument applies to the mandatory first iteration and the zero-or-more 
 
 *** Optional
 
-Failure produces an empty list. Success produces one element, correctly typed by induction and packing. Both satisfy the zero-or-one bound.
+Ordinary failure produces ~None~. Success produces ~Some(pack(S, xs))~;
+induction and packing establish the payload type. Both constructors inhabit
+~Option<element(S)>~ and each occupies exactly one output slot. Zero-width
+success still selects ~Some~. Fatal errors propagate unchanged.
 
 *** Predicates
 
@@ -995,7 +1078,10 @@ to their respective alternatives in ~shape(e^L)~.
 
 By induction, inner children conform to ~shape(e)~. Wrapping them gives a value of ~SequenceOf<shape(e)>~, including empty and singleton contents.
 
-This covers every successful rule in the reference fragment. It is a manual structural-induction argument, with the membership and grammar assumptions stated above; it has not been mechanically checked.
+This manual structural-induction argument states the membership and grammar
+assumptions explicitly. The corresponding recursive reference fragment,
+including optional sums, is also checked in ~GrammarCst.lean~; compiler and VM
+correctness remain separate obligations.
 
 ** Exact output and future proof obligations
 
@@ -1012,3 +1098,16 @@ Equivalence means the structural equality defined in the minimal contract, after
 The remaining work is to review recursive shape membership and connect
 reference construction to capture insertion and VM instructions. This
 appendix preserves the reasoning behind the CST shape rules.
+
+* Implementation status of struct values and optional sums
+
+The reference CST schema, recursive execution, shared-type bridge, and struct
+embedding use ordinary constructors for ~Node~, ~Error~, ~None~, and ~Some~.
+The Lean ~node~ and ~error~ helpers are abbreviations for struct values and
+schema refinements; their typing rules are derived from general constructor
+membership. Their proofs preserve shape soundness, determinism, exact schema
+membership, and both embedding round trips. The Go parser/VM has not yet
+migrated its CST representation to ordinary structs or its optional captures
+to sums; the examples here specify the target
+contract. Historical expanded-expression proof modules retain their older
+collection representation and are not the current optional specification.

@@ -522,27 +522,27 @@ a tight memory layout, avoiding pointers in favor of integer IDs for
 the nodes.  That gets us the functionality we want with pretty good
 performance, and that's likely good enough for most parser generators.
 
-While pondering how to provide such feature, I started by excluding
-what I didn't want first: I do not want to promote the mix up between
-grammar and actions declared in any specific host language, tying a
-grammar to a single language.  I also didn't want grammar files to get
-too convoluted, so any syntax introduced is additive and can be used
-separately from the actual PEG definitions.
+While pondering how to provide such a feature, I keep coming back to
+how much of the grammar could remain useful after parsing. PEGs give
+us a way to describe what we're looking for in text. Could the same
+ideas help us describe what we're looking for in the resulting tree,
+and what we'd like to build from it?
 
-Although semantic actions are often used as a general escape hatch
-from the parser into the target language, I want to think of it in a
-less general way and focus on high value use-cases.  The first one
-that comes to mind is the translation of a CST into an AST.  There is
-an overwhelming amount of features that can come in handy when writing
-such translators, but we're going to start from the basics.
+I want those transformations to be written in langlang, so a grammar
+doesn't have to choose a host language just to become useful. I'd also
+like to keep them separate from the text grammar. A compiler, a
+formatter, and an editor could share a parser while doing very
+different things with its output.
 
-So, instead of semantic actions per se, langlang is going to provide a
-set of tools that allows users to write their own transformers.  The
-general shape of tool would be a way of matching data structures, on
-top of the already existing text matching capabilities (hopefully,
-we'd reuse as much as possible of the pattern matching semantics),
-ways to traverse the tree and a way to output values and data
-structures.
+That separation has a cost, though. Each consumer still depends on
+the tree the grammar produces. Moving actions into another file makes
+that dependency less visible, even as it becomes more important. The
+shape of the tree becomes an interface we'll need to understand and
+keep in agreement.
+
+The first use case I'd like to explore is translating a CST into an
+AST. It gives us something useful to build while we work out how
+matching, constructing values, and walking trees fit together.
 
 *** Motivating example
 
@@ -582,33 +582,66 @@ For a small example, put ~G <- 'a' / 'b'~ in ~example.peg~ and run:
 langlang -grammar smol-peg.peg -input example.peg --disable-capture-spaces
 #+end_src
 
-The output tree looks like the following:
+The output shape would look roughly like the following:
 
 #+begin_example
-  Grammar(Sequence[
-    Definition(Identifier("G"), "<-",
-      Expression(
-        Sequence(Sequence[
-          Prefix(None,
-            Suffix(Primary(Literal("'", Sequence[Char("a")], "'")), None))
-        ]),
-        Sequence[
-          Sequence["/", Sequence(Sequence[
-            Prefix(None,
-              Suffix(Primary(Literal("'", Sequence[Char("b")], "'")), None))
-          ])]
-        ]))
+  Node(Name: "Grammar", Children: [
+    [
+      Node(Name: "Definition", Children: [
+        Node(Name: "Identifier", Children: [Text("G")]),
+        Text("<-"),
+        Node(Name: "Expression", Children: [
+          Node(Name: "Sequence", Children: [
+            [
+              Node(Name: "Prefix", Children: [
+                None(),
+                Node(Name: "Suffix", Children: [
+                  Node(Name: "Primary", Children: [
+                    Node(Name: "Literal", Children: [
+                      Text("'"),
+                      [Node(Name: "Char", Children: [Text("a")])],
+                      Text("'")
+                    ])
+                  ]),
+                  None()
+                ])
+              ])
+            ]
+          ]),
+          [
+            [
+              Text("/"),
+              Node(Name: "Sequence", Children: [
+                [
+                  Node(Name: "Prefix", Children: [
+                    None(),
+                    Node(Name: "Suffix", Children: [
+                      Node(Name: "Primary", Children: [
+                        Node(Name: "Literal", Children: [
+                          Text("'"),
+                          [Node(Name: "Char", Children: [Text("b")])],
+                          Text("'")
+                        ])
+                      ]),
+                      None()
+                    ])
+                  ])
+                ]
+              ])
+            ]
+          ]
+        ])
+      ])
+    ]
   ])
 #+end_example
 
-Notice the named ~Sequence~ rule and the ~Sequence[...]~ container are
-different things in the example above.
-
-The idea is to have [[./docs/output-tree-shape.org][a strict definition]] of the shape of the output
-tree (see the).  Hopefully langlang provides good enough default
-shapes so we can keep it simple to operate without hundreds of small
-little knobs.  That shape is also what the matching side will have to
-match against, so the more stable the better.
+There's quite a bit of structure even in this tiny example. The lists
+remember which values came from the same repetition, and the ~None()~
+values remember that an operator was absent. A translator has to make
+sense of those boundaries. I'd like the defaults to be predictable
+enough that we can explain them once, in the [[./docs/output-tree-shape.org][output-tree contract]], and
+then concentrate on what each translation is trying to do.
 
 **** Matching the output tree
 
@@ -623,39 +656,57 @@ smooth pipeline experience.  I needed to write actions for both
 traversals (the peg parser, and the list parser) in the host language,
 which isn't ideal.
 
-To try to get to my goal of bootstrapping the CST-to-AST transformer
-in langlang, I thought of going with something based on the article I
-mentioned above, but accommodating the ~Node~ type alongside with
-~Sequence~ and ~String~, and not exactly starting off ~Cons~ cells.
+For bootstrapping the CST-to-AST transformer, I'd like to start from
+that article's idea, but use structs alongside strings and sequences.
+A struct gives a boundary a name: ~Children~ is a field we can select,
+and ~"Definition"~ tells us which captured rule we're looking at. We
+can still use sequence patterns inside it without making the whole
+tree feel like a puzzle of list positions.
 
-The matching of the tree above would roughly like this:
+The interesting part is how closely the matching rules can follow the
+original grammar. The text grammar says that an expression contains
+sequences separated by slashes. The tree matcher says much the same
+thing, while also showing where parsing put the nodes and lists:
 
 #+begin_src peg
   // smol-peg-parser.peg
-  Grammar    <- Grammar{ { Definition+ } }
-  Definition <- Definition{ Identifier "<-" Expression }
-  Expression <- Expression{ Sequence { { "/" Sequence }* } }
-  Sequence   <- Sequence{ { Prefix* } }
-  Prefix     <- Prefix{ { ("&" / "!")? } Suffix }
-  Suffix     <- Suffix{ Primary { ("?" / "*" / "+")? } }
-  Primary    <- Primary{ Identifier }
-              / Primary{ "(" Expression ")" }
-              / Primary{ Literal }
-              / Primary{ Class }
-              / Primary{ "." }
-  Identifier <- Identifier{ Atom }
-  Literal    <- Literal{ "'" { Char* } "'" }
-              / Literal{ '"' { Char* } '"' }
-  Class      <- Class{ "[" { Range* } "]" }
-  Range      <- Range{ Char "-" Char }
-              / Range{ Char }
-  Char       <- Char{ Atom }
+  Grammar    <- Node{ Name: "Grammar", Children: { { Definition+ } } }
+  Definition <- Node{ Name: "Definition", Children: { Identifier "<-" Expression } }
+  Expression <- Node{ Name: "Expression", Children: { Sequence { { "/" Sequence }* } } }
+  Sequence   <- Node{ Name: "Sequence", Children: { { Prefix* } } }
+  Prefix     <- Node{ Name: "Prefix", Children: { ("&" / "!")? Suffix } }
+  Suffix     <- Node{ Name: "Suffix", Children: { Primary ("?" / "*" / "+")? } }
+  Primary    <- Node{ Name: "Primary", Children: { Identifier } }
+              / Node{ Name: "Primary", Children: { "(" Expression ")" } }
+              / Node{ Name: "Primary", Children: { Literal } }
+              / Node{ Name: "Primary", Children: { Class } }
+              / Node{ Name: "Primary", Children: { "." } }
+  Identifier <- Node{ Name: "Identifier", Children: { . } }
+  Literal    <- Node{ Name: "Literal", Children: { "'" { Char* } "'" } }
+              / Node{ Name: "Literal", Children: { '"' { Char* } '"' } }
+  Class      <- Node{ Name: "Class", Children: { "[" { Range* } "]" } }
+  Range      <- Node{ Name: "Range", Children: { Char "-" Char } }
+              / Node{ Name: "Range", Children: { Char } }
+  Char       <- Node{ Name: "Char", Children: { . } }
 #+end_src
 
-The tree matching looks pretty lean and uses all the constructs
-langlang users are already familiar with, introducing one new operator
-~{}~ for Sequences and ~R{}~ for Nodes.  The missing part is declaring
-the transformations to the tree.
+The ~Identifier~ and ~Char~ rules have only one text child, so ~.~
+can pick up the whole string. We already know what kind of value is
+there from the source grammar. That seems more useful than asking
+people to rediscover the shape at every step of the traversal.
+
+~?~ exposes an interesting wrinkle in reusing the operators. In the
+text grammar, it tries something that may be absent. In the tree, the
+parser has already recorded that absence as ~None~, or its presence
+as ~Some~. I'd like ~("&" / "!")?~ to express the same intention in
+both places, with the input shape telling us which job it is doing.
+
+But suppose the tree contains ~Some(Value: Text("+"))~ in that
+position. The optional prefix is present, and it's wrong. Treating a
+failed payload match as absence would hide the very inconsistency we
+wanted matching to expose. Familiar syntax is useful only if it keeps
+those distinctions visible. That's the balance I'd like to find
+before generalizing this idea to other structured values.
 
 **** Output of an action
 
@@ -675,7 +726,7 @@ trees described in our high level language.
 
 Let's first get the type declarations out of the way.  Let's define
 the AST nodes using the ~type~ construct, that allows users to declare
-either ~enum~ or ~struct~ types:
+~struct~ types, or type aliases.  The ~|~ represents unions.
 
 #+begin_src peg
   // smol-peg-translator.peg: types
@@ -689,24 +740,20 @@ either ~enum~ or ~struct~ types:
     Expr Expression
   }
 
-  type Expression enum {
-    Choice
-    Sequence
-    And
-    Not
-    Optional
-    ZeroOrMore
-    OneOrMore
-    Primary
-  }
+  type Expression = Choice
+                  | Sequence
+                  | And
+                  | Not
+                  | Optional
+                  | ZeroOrMore
+                  | OneOrMore
+                  | Primary
 
-  type Primary enum {
-    Identifier
-    Literal
-    Class
-    Any
-    Expression
-  }
+  type Primary = Identifier
+               | Literal
+               | Class
+               | Any
+               | Expression
 
   type Choice     struct { Options []Expression }
   type Sequence   struct { Items []Expression }
@@ -722,10 +769,7 @@ either ~enum~ or ~struct~ types:
 
   type Class struct { Items []ClassItem }
 
-  type ClassItem enum {
-    Range
-    Literal
-  }
+  type ClassItem = Range | Literal
 
   type Range struct {
     Left  string
@@ -733,99 +777,234 @@ either ~enum~ or ~struct~ types:
   }
 #+end_src
 
-With those types deifned, we can introduce the operator ~->~ that
-declares an action to be taken if that role successfully matches.  An
-action ~p -> v~ matches ~p~, then evaluates ~v~ using the bindings
-made during that match.  It returns ~v~ as one value in place of the
-matched expression's captured output, without changing how much input
-was consumed.  A binding ~R:x~ makes the value returned by ~R~
-available as ~x~ to the surrounding action.  Bindings inside ~R~ stay
-local to that rule; the caller receives only its returned value.
+With those types defined, ~->~ gives a matching rule a result to
+return. ~R:x~ binds the value returned by ~R~, so an enclosing action
+can use a child's translation without knowing how it was produced.
+For example, translating an identifier might return a string even
+though the input was a ~Node~ with several fields.
 
-The builtin ~text(region)~ returns the original input covered by a
-matched region.  It reads the source span, not the text leaves: spaces
-and escape spellings stay as written, and an empty region returns
-~""~.  Bindings retain the matched source region as well as the
-returned value.  A small quoted-string parser can leave out its
-delimiters:
+Without an action, matching preserves the values it inspected. An
+action makes the change in representation visible: here we recognize
+a source shape, and here we construct what we want from it.
+
+There's another distinction I'd like to preserve: a value and the
+spelling that produced it aren't always interchangeable. ~007~ and
+~7~ could become the same integer, while a formatter or diagnostic
+still needs to know what the author wrote. The builtin ~text~ would
+read the source region retained by a binding, independently of its
+translated value. For example, we could capture the contents of a
+quoted string without flattening its ~Char~ nodes ourselves:
 
 #+begin_src peg
   Quoted <- #('"' Char*:contents '"') -> text(contents)
-  Char   <- '\\' . / !'"' .
+  Char   <- #('\\' . / !'"' .)
 #+end_src
 
-The grammar keeps the ~Char~ nodes and repetition boundary by default;
-the action asks for their original spelling.  No special text-capture
-operator or expansion of helper rules is needed.  A surrounding rule
-can consume leading and trailing spacing; ~Quoted~ itself stops at the
-closing quote.  Actions over recovered matches still need a policy
-that keeps errors visible.
+The action asks for the original spelling between the quotes,
+including escape sequences. Both rules suppress automatic spacing
+with ~#~ so spaces inside the string remain part of that spelling.
+
+This raises a question for later passes: what source should a newly
+constructed value point to? A folded integer might stand for an
+entire expression. Keeping that connection would make diagnostics
+much more useful, but reconstructing the value can't recover its
+history by itself.
+
+Putting the matching and construction together gives us the following
+translator:
 
 #+begin_src peg
   // smol-peg-translator.peg: translator
 
-  Grammar    <- Grammar{ { Definition+:defs } }
+  Grammar    <- Node{ Name: "Grammar", Children: { { Definition+:defs } } }
               -> Grammar(Definitions: defs)
 
-  Definition <- Definition{ Identifier:name "<-" Expression:expr }
+  Definition <- Node{ Name: "Definition", Children: { Identifier:name "<-" Expression:expr } }
               -> Definition(Name: name, Expr: expr)
 
-  Expression <- Expression{ Sequence:expr { } } -> expr
-              / Expression{ Sequence:first { ChoiceTail+:rest } }
+  Expression <- Node{ Name: "Expression", Children: { Sequence:expr { } } } -> expr
+              / Node{ Name: "Expression", Children: { Sequence:first { ChoiceTail+:rest } } }
               -> Choice(Options: [first] ++ rest)
 
   ChoiceTail <- { "/" Sequence:expr } -> expr
 
-  Sequence   <- Sequence{ { Prefix*:items } }
+  Sequence   <- Node{ Name: "Sequence", Children: { { Prefix*:items } } }
               -> Sequence(Items: items)
 
-  Prefix     <- Prefix{ Some{ Value: "&" } Suffix:s } -> And(Expr: s)
-              / Prefix{ Some{ Value: "!" } Suffix:s } -> Not(Expr: s)
-              / Prefix{ None{} Suffix:s } -> s
+  Prefix     <- Node{ Name: "Prefix", Children: { Some{ Value: "&" } Suffix:s } }
+              -> And(Expr: s)
+              / Node{ Name: "Prefix", Children: { Some{ Value: "!" } Suffix:s } }
+              -> Not(Expr: s)
+              / Node{ Name: "Prefix", Children: { None{} Suffix:s } } -> s
 
-  Suffix     <- Suffix{ Primary:p Some{ Value: "?" } } -> Optional(Expr: p)
-              / Suffix{ Primary:p Some{ Value: "*" } } -> ZeroOrMore(Expr: p)
-              / Suffix{ Primary:p Some{ Value: "+" } } -> OneOrMore(Expr: p)
-              / Suffix{ Primary:p None{} } -> p
+  Suffix     <- Node{ Name: "Suffix", Children: { Primary:p Some{ Value: "?" } } }
+              -> Optional(Expr: p)
+              / Node{ Name: "Suffix", Children: { Primary:p Some{ Value: "*" } } }
+              -> ZeroOrMore(Expr: p)
+              / Node{ Name: "Suffix", Children: { Primary:p Some{ Value: "+" } } }
+              -> OneOrMore(Expr: p)
+              / Node{ Name: "Suffix", Children: { Primary:p None{} } } -> p
 
-  Primary    <- Primary{ Identifier:x }         -> Identifier(Name: x)
-              / Primary{ "(" Expression:e ")" } -> e
-              / Primary{ Literal:x }            -> Literal(Value: x)
-              / Primary{ Class:c }              -> c
-              / Primary{ "." }                  -> Any()
+  Primary    <- Node{ Name: "Primary", Children: { Identifier:x } } -> Identifier(Name: x)
+              / Node{ Name: "Primary", Children: { "(" Expression:e ")" } } -> e
+              / Node{ Name: "Primary", Children: { Literal:x } } -> Literal(Value: x)
+              / Node{ Name: "Primary", Children: { Class:c } } -> c
+              / Node{ Name: "Primary", Children: { "." } } -> Any()
 
-  Identifier <- Identifier{ Atom:x } -> x
+  Identifier <- Node{ Name: "Identifier", Children: { .:x } } -> x
 
-  Literal    <- Literal{ "'" { Char*:contents } "'" }
+  Literal    <- Node{ Name: "Literal", Children: { "'" { Char*:contents } "'" } }
               -> "'" ++ text(contents) ++ "'"
-              / Literal{ '"' { Char*:contents } '"' }
+              / Node{ Name: "Literal", Children: { '"' { Char*:contents } '"' } }
               -> '"' ++ text(contents) ++ '"'
 
-  Class      <- Class{ "[" { Range*:items } "]" }
+  Class      <- Node{ Name: "Class", Children: { "[" { Range*:items } "]" } }
               -> Class(Items: items)
 
-  Range      <- Range{ Char:l "-" Char:r } -> Range(Left: l, Right: r)
-              / Range{ Char:c }            -> Literal(Value: c)
+  Range      <- Node{ Name: "Range", Children: { Char:l "-" Char:r } }
+              -> Range(Left: l, Right: r)
+              / Node{ Name: "Range", Children: { Char:c } } -> Literal(Value: c)
 
-  Char       <- Char{ Atom:x } -> x
-
-  // any leaf: a value that is neither a container nor a node.
-  // The `_` is a node wildcard syntax.
-  Atom       <- !({ .* } / _{ .* }) .
+  Char       <- Node{ Name: "Char", Children: { .:x } } -> x
 #+end_src
 
-The ~Char~ action keeps escape spellings as written, and ~Literal~
-keeps its quotes; decoding those is a separate translation choice.
+A few changes in representation are doing most of the work here.
+~Identifier~ returns a string; ~Sequence~ collects translated
+expressions; ~Primary~ can return the expression between parentheses
+and leave the punctuation and wrapper behind. The traversal follows
+the source structure, while each action chooses how much of that
+structure belongs in the result.
 
-That does look like it'd allow me to achieve my initial goal of
-bootstrapping the CST to AST translator in langlang.  It visits each
-node at most once per alternative attempt, as this is executed *after*
-the parse tree has been materialized.  Alternatives that share a
-prefix re-enter the same children, so memoizing them is left open.  It
-re-uses a whole lot of the classic PEG grammar to match the tree
-itself, and the semantic actions are subtle enough in this example not
-to be too big of a problem to be mangled with the matching rules
-themselves.
+The ~Some~ and ~None~ cases in ~Prefix~ serve a different purpose from
+~?~ in the recognizer. Here presence changes what we construct: an
+ampersand produces ~And~, an exclamation mark produces ~Not~, and an
+absent prefix returns the suffix unchanged. Writing the alternatives
+out makes those choices visible. The literal translation makes
+another choice: it retains quotes and escape spellings, leaving
+decoding for a later step.
+
+Explicit construction also gives us a useful boundary between
+inspecting a struct and changing it. Matching a field doesn't quietly
+rebuild its parent with a translated value of a different type. The
+action shows which fields survive, which wrappers disappear, and what
+new structure takes their place.
+
+Repetition follows the same idea. Each occurrence returns one value,
+so a child that returns a list contributes a nested list. The
+~[first] ++ rest~ action explicitly chooses to combine results. That
+keeps a child's decision to return a collection from silently changing
+the shape expected by its caller.
+
+This looks like a useful route toward bootstrapping the translator.
+It also leaves a performance question: alternatives can revisit the
+same children and repeat their translations. Materializing the CST
+makes the input stable, but it doesn't make every traversal linear.
+Memoizing translations might help if their results depend only on
+the matched input; adding context later would complicate that picture.
+
+**** Type shape of the output tree
+
+Suppose we pull part of ~Identifier~ into a helper rule. The parser
+might still accept exactly the same text, while producing a different
+tree: a position that used to contain text now contains another node.
+The transformer in another file can break even though the grammar
+change looked like a harmless refactoring.
+
+Recognizing the same language doesn't guarantee producing the same
+interface. That's why I'd like to infer a type for the grammar's
+output. It would describe the nodes, alternatives, and list boundaries
+that a consumer can expect, much as a function's return type tells
+its caller what it can use. The checker could then point out where a
+grammar edit stopped fitting the transformer, before we happen to
+exercise that case with an input file.
+
+I wouldn't want authors to maintain a second description of the
+grammar by hand. The types below are a way of looking at what the
+grammar already tells us. They could also help us understand an
+unfamiliar parser without tracing every capture through its rules.
+
+Here ~type Name = Node{ ... }~ names a refinement of the built-in
+~Node~: its ~Name~ is fixed and its ~Children~ has a particular shape.
+These names describe the parser's output, separately from the AST
+types above. ~Tuple~ records exact positions, ~List~ and
+~NonEmptyList~ record repetitions, and ~Option~ records absence or
+presence. ~Text~ stands for captured text, without describing every
+spelling the grammar accepts.
+
+#+begin_src peg
+  // smol-peg.peg: inferred output types
+  type Grammar = Node{
+    Name: "Grammar",
+    Children: Tuple<NonEmptyList<Definition>>
+  }
+
+  type Definition = Node{
+    Name: "Definition",
+    Children: Tuple<Identifier, Text, Expression>
+  }
+
+  type Expression = Node{
+    Name: "Expression",
+    Children: Tuple<Sequence, List<Tuple<Text, Sequence>>>
+  }
+
+  type Sequence = Node{
+    Name: "Sequence",
+    Children: Tuple<List<Prefix>>
+  }
+
+  type Prefix = Node{
+    Name: "Prefix",
+    Children: Tuple<Option<Text>, Suffix>
+  }
+
+  type Suffix = Node{
+    Name: "Suffix",
+    Children: Tuple<Primary, Option<Text>>
+  }
+
+  type Primary = Node{
+    Name: "Primary",
+    Children: Tuple<Identifier>
+            | Tuple<Text, Expression, Text>
+            | Tuple<Literal>
+            | Tuple<Class>
+            | Tuple<Text>
+  }
+
+  type Identifier = Node{ Name: "Identifier", Children: Tuple<Text> }
+
+  type Literal = Node{
+    Name: "Literal",
+    Children: Tuple<Text, List<Char>, Text>
+  }
+
+  type Class = Node{
+    Name: "Class",
+    Children: Tuple<Text, List<Range>, Text>
+  }
+
+  type Range = Node{
+    Name: "Range",
+    Children: Tuple<Char, Text, Char> | Tuple<Char>
+  }
+
+  type Char = Node{ Name: "Char", Children: Tuple<Text> }
+#+end_src
+
+The second child of ~Expression~ is worth looking at closely:
+~List<Tuple<Text, Sequence>>~ remembers both that the slash and its
+sequence travel together and that the pair can repeat. Flattening
+that into a list of text-or-sequence values would lose the
+relationship the transformer relies on. Likewise, the alternatives
+of ~Primary~ describe complete child sequences, preserving which
+positions belong together.
+
+Those are useful facts to carry between files. They still don't tell
+us whether a transformer handles every possible input: a pattern can
+filter values of the right type, and converting text to an integer
+can fail. I'd like the types to help us ask those questions precisely
+without mistaking shape compatibility for a complete answer.
 
 *** Obligatory calculator example
 
@@ -865,7 +1044,7 @@ strings mean ~Text~:
 
 The first subtraction is inside the second.  Each operation already
 has its left and right operands, so translation needs no list
-accumulator.  ~Num~ one string child since its definition is composed
+accumulator.  ~Num~ has one string child since its definition is composed
 exclusively of terminals.
 
 **** Building a typed AST
@@ -874,7 +1053,7 @@ Once again, we first start by defining the data structures that
 represent the AST
 
 #+begin_src peg
-  type Expr enum { Num Add Sub Mul Div }
+  type Expr = Num | Add | Sub | Mul | Div
 
   type Num struct { Value int64 }
   type Add struct { Left Expr; Right Expr }
@@ -891,22 +1070,28 @@ AST node.
 
 #+begin_src peg
   // calculator-cst-to-ast.peg
-  Program  <- Program{ Expr:expr } -> expr
+  Program <- Node{ Name: "Program", Children: { Expr:expr } } -> expr
 
-  Expr     <- Expr{ Expr:left "+" Expr:right } -> Add(Left: left, Right: right)
-            / Expr{ Expr:left "-" Expr:right } -> Sub(Left: left, Right: right)
-            / Expr{ Expr:left "*" Expr:right } -> Mul(Left: left, Right: right)
-            / Expr{ Expr:left "/" Expr:right } -> Div(Left: left, Right: right)
-            / Expr{ "(" Expr:expr ")" }        -> expr
-            / Expr{ Num:n }                    -> n
+  Expr    <- Node{ Name: "Expr", Children: { Expr:left "+" Expr:right } }
+           -> Add(Left: left, Right: right)
+           / Node{ Name: "Expr", Children: { Expr:left "-" Expr:right } }
+           -> Sub(Left: left, Right: right)
+           / Node{ Name: "Expr", Children: { Expr:left "*" Expr:right } }
+           -> Mul(Left: left, Right: right)
+           / Node{ Name: "Expr", Children: { Expr:left "/" Expr:right } }
+           -> Div(Left: left, Right: right)
+           / Node{ Name: "Expr", Children: { "(" Expr:expr ")" } } -> expr
+           / Node{ Name: "Expr", Children: { Num:n } } -> n
 
-  Num      <- Num{ Atom:text } -> Num(Value: int64(text))
-
-  Atom     <- !({ .* } / _{ .* }) .
+  Num     <- Node{ Name: "Num", Children: { .:digits } }
+           -> Num(Value: int64(digits))
 #+end_src
 
-~Atom~ matches the number's string child.  The builtin ~int64~ converts
-that text and reports an error if it is out of range.  The result is:
+The ~Num~ rule turns the string child into an ~int64~. If the string
+is out of range, we've recognized a number we can't represent; trying
+a different expression alternative would obscure the problem. It
+seems useful to keep that kind of action error distinct from a pattern
+that simply doesn't match. For this input, the result is:
 
 #+begin_example
   Sub(
@@ -918,14 +1103,14 @@ that text and reports an error if it is out of range.  The result is:
 
 **** Generating instructions
 
-Walk the AST in operand order: compile the left operand, then the
-right operand, then append the operation.  The result is a list of
-typed instructions.  There are no observable writes while matching;
-actions build lists, and encoding happens after a successful
-translation.
+With the AST built, we can use the same matching tools for a very
+different result: a list of instructions. Compiling an addition means
+compiling its left operand, compiling its right operand, and putting
+~IAdd~ after both. The recursive structure of the rules gives us the
+order the stack machine needs.
 
 #+begin_src peg
-  type Instruction enum { Push IAdd ISub IMul IDiv Halt }
+  type Instruction = Push | IAdd | ISub | IMul | IDiv | Halt
 
   type Push struct { Value int64 }
   type IAdd struct {}
@@ -935,24 +1120,32 @@ translation.
   type Halt struct {}
 
   // calculator-ast-to-code.peg
-  Code <- Num{ Int64:n }              -> [Push(Value: n)]
-        / Add{ Code:left Code:right } -> left ++ right ++ [IAdd()]
-        / Sub{ Code:left Code:right } -> left ++ right ++ [ISub()]
-        / Mul{ Code:left Code:right } -> left ++ right ++ [IMul()]
-        / Div{ Code:left Code:right } -> left ++ right ++ [IDiv()]
+  Code <- Num{ Value: .:n }                        -> [Push(Value: n)]
+        / Add{ Left: Code:left, Right: Code:right } -> left ++ right ++ [IAdd()]
+        / Sub{ Left: Code:left, Right: Code:right } -> left ++ right ++ [ISub()]
+        / Mul{ Left: Code:left, Right: Code:right } -> left ++ right ++ [IMul()]
+        / Div{ Left: Code:left, Right: Code:right } -> left ++ right ++ [IDiv()]
 #+end_src
 
-~Int64~ is a typed value pattern for one ~int64~ field.  It is
-proposed alongside the typed AST values; the CST's text-only value
-forms do not cover it yet.  A typed node exposes fields in declaration
-order, so the two slots of ~Sub~ are ~Left~ followed by ~Right~.
+Each ~Code~ call returns a list. The action combines the operands'
+lists and appends an instruction, so their order is visible even
+though ~Left~ and ~Right~ are selected by name. Appending ~Halt()~ to
+the final list completes the program.
 
-Each ~Code~ action returns ~[]Instruction~. ~++~ appends lists in
-order.  The complete program is ~Code(ast) ++ [Halt()]~.  A production
-emitter could write into one buffer to avoid repeatedly copying these
-lists.
+Building instructions as values buys us something beyond convenient
+list operations. A matching alternative can translate a child and
+then fail later. We can discard the list it constructed; bytes
+already written to an output stream would be harder to take back.
+Keeping emission until after matching succeeds lets us reuse PEG
+backtracking without making every output operation reversible.
 
-This is what out initial expression would look like compiled into our
+It also gives us another representation we can inspect or transform.
+Source text, CST, AST, and instructions each preserve different
+information. The typed boundaries between them could let us replace
+one pass, or use its output somewhere else, without changing the
+whole pipeline.
+
+This is what our initial expression would look like compiled into our
 bytecode:
 
 #+begin_example
@@ -986,27 +1179,48 @@ Now the compiler needs to assign ~x~ a local slot, check that
 references are defined, and emit ~STORE~ and ~LOAD~ instructions.
 Nested blocks would also need scope and shadowing rules.
 
-Maybe we could get there by either passing context into the rules via
-parameters, or through a builtin API that hides the backtrack
-management (discard changes made by failed alternatives).
+The instruction-list trick doesn't answer all of that. If an
+alternative allocates a local slot and then fails, does the allocation
+survive? What if another alternative sees it? Returning values made
+failed attempts easy to discard; shared state brings the history of
+those attempts back into the picture.
+
+Maybe rules could receive a context and return an updated one, or a
+builtin API could manage changes made during backtracking. That
+choice also affects whether a translation can be memoized: the same
+subtree may mean something different in a different scope. Variables
+would be a useful next example because they make those tradeoffs
+concrete.
 
 *** Rewriting
 
-A transformer is one fixed-order pass from parse tree to AST, so it
-cannot express passes that rewrite the same tree repeatedly until
-nothing changes, such as ~AddCharsets~.  We need Rewrite Rules to be
-able to do that.  Here are very small examples of where a rewrite
-system would come in handy:
+In the translators above, the author owns the recursion. ~Code~
+explicitly calls itself on ~Left~ and ~Right~, then combines the
+results. That's useful when each kind of input needs a different
+translation, but it would be tedious to write the same walk for every
+small simplification.
+
+For a grammar simplifier, I'd rather describe just the local changes:
+remove a singleton choice or sequence, or replace double negation
+with positive lookahead. A shared traversal could find the places
+where those rules apply:
 
 #+begin_src peg
   // smol-peg-rewriter.peg
-  Simplify <- Choice{ { Expression:x } }               -> x
-            / Not{ Not{ Expression:x } }               -> And(Expr: x)
-            / ZeroOrMore{ ZeroOrMore{ Expression:x } } -> ZeroOrMore(Expr: x)
+  Simplify <- Choice{ Options: { .:x } } -> x
+            / Sequence{ Items: { .:x } } -> x
+            / Not{ Expr: Not{ Expr: .:x } } -> And(Expr: x)
 #+end_src
 
-We still need to decide how rules are applied across a tree and
-whether newly produced values are rewritten again.
+The local rules still match values and return replacements. What's
+new is who decides where to try them. That suggests we could share
+the matching and action language between translators and rewriters,
+while giving the traversal a separate place in the design.
+
+There's a limit to what the types can tell us here, too. Replacing
+one ~Expression~ with another keeps the tree well formed. Whether
+removing that wrapper preserves captures, actions, or other observable
+behavior takes a different kind of reasoning.
 
 **** if we were to write a constant folder
 
@@ -1014,14 +1228,20 @@ Going back to the calculator, we could try to simplify expressions
 whose operands are already known. A few rules could get us quite far:
 
 #+begin_src peg
-  Fold <- Add{ Num{ Int64:a } Num{ Int64:b } } -> Num(Value: a + b)
-        / Sub{ Num{ Int64:a } Num{ Int64:b } } -> Num(Value: a - b)
-        / Mul{ Num{ Int64:a } Num{ Int64:b } } -> Num(Value: a * b)
+  Fold <- Add{ Left: Num{ Value: .:a }, Right: Num{ Value: .:b } } -> Num(Value: a + b)
+        / Sub{ Left: Num{ Value: .:a }, Right: Num{ Value: .:b } } -> Num(Value: a - b)
+        / Mul{ Left: Num{ Value: .:a }, Right: Num{ Value: .:b } } -> Num(Value: a * b)
 #+end_src
 
-The arithmetic in these actions would have the same ~int64~ behavior
-as the calculator, including how overflow is handled.  Division would
-need to follow the same rounding and error rules too.
+Folding would move arithmetic from runtime into the compiler. That
+only works if both places agree on what the arithmetic means. An
+addition that overflows at runtime can't quietly become an unbounded
+integer during compilation. Division makes the question even more
+visible: should an invalid constant expression fail while compiling,
+or remain in the program to fail when executed?
+
+We can leave those choices open while looking at an example whose
+values stay in range.
 
 For our ~20 - 3 * 4 - 2~ example, the tree could go through these
 changes:
@@ -1033,27 +1253,43 @@ changes:
   > Num(6)
 #+end_example
 
-Each rule matches one small part of the tree.  The rewrite engine
-would take care of walking down to the children and coming back up, so
-by the time it tries the first subtraction, the multiplication has
-already become ~Num(12)~.
+This trace suggests why a bottom-up walk would be a useful starting
+point. By the time we consider the first subtraction, its
+multiplication child has already become ~Num(12)~. The parent becomes
+a new opportunity because its children were simplified first. The
+whole example can finish in one pass.
 
-That gives us a pretty useful starting point: walk bottom-up, try the
-rules in their declared order, and keep a value as it is when none of
-them match.  The author writes the replacements, and the engine
-rebuilds the parents whose children changed.  It could reuse the
-unchanged parts of the tree instead of copying everything for each
-replacement.
+That walk would rebuild parents with the transformed children and
+keep a value when no local rule applies. The ~Fold~ author could then
+concentrate on arithmetic, instead of repeating the machinery for
+visiting every kind of expression. This is a different responsibility
+from ordinary field matching, where inspecting a field leaves the
+original struct intact until an action chooses a replacement.
 
 **** applying the rules
 
-The constant folder can finish this example in one bottom-up
-pass.  Other rules might create new opportunities after replacing a
-value.  Maybe we let the author choose whether to revisit
-replacements, or run a whole pass again until nothing changes.  A
-small trace of the rule that matched and the value it produced would
-make this much easier to follow, including when two rules keep undoing
-each other.
+A bottom-up walk doesn't settle every case, though. Suppose we later
+add a lowering rule that turns subtraction into addition and
+negation:
+
+#+begin_example
+  Sub(Num(8), Num(2))
+  > Add(Num(8), Neg(Num(2)))
+#+end_example
+
+The traversal already visited the original children. The new ~Neg~
+node didn't exist then. Even if we have rules for folding negation
+and addition, applying them would require visiting the replacement
+or making another pass. Introducing ~Neg~ would also mean extending
+the expression type and the passes that consume it.
+
+That seems like a useful choice to expose: one walk, revisiting
+replacements, and running a whole pass until it settles can produce
+very different behavior from the same local rules. Repetition can
+also go wrong without ever producing an invalid tree. Two well-typed
+rules might keep undoing each other, or a successful rule might
+return the value it was given. A trace of the replacements would help
+us understand both cases better than a loop that simply keeps trying.
 
 We could also compose named passes: normalize a grammar, simplify its
 expressions, then translate it into instructions.  Some passes might
@@ -1064,8 +1300,12 @@ And rewriting doesn't always make a tree smaller.  A lowering pass
 could turn a loop into simpler operations with labels and jumps, for
 example.  The same matching and construction tools would let us
 describe both kinds of changes.  There's still quite a bit to figure
-out about how these passes run, but the local rules already returns us
-some value.
+out about how these passes run. The examples give us a way to explore
+those choices while keeping the local rules small enough to understand.
+
+The more detailed contracts and the state of the Lean experiments
+live in [[./docs/struct-patterns.org][the struct-pattern notes]] and [[./proofs/lean/README.md][the proof notes]]. They track which
+pieces have been modeled as these sketches evolve.
 
 ** Incremental Parsing
 

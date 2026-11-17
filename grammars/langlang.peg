@@ -31,7 +31,9 @@ Primary     <- StructPattern
 List        <- "{" Expression "}"^MissingClosingCurly
 
 // Actions
-StructPattern <- #(Identifier "{") Expression "}"^MissingClosingCurly
+StructPattern <- #(Identifier "{") PatternFields? "}"^MissingClosingCurly
+PatternFields <- PatternField ("," PatternField)* ","?
+PatternField <- Identifier ":" Expression
 ActionExpr  <- Call
              / Bool
              / Variable

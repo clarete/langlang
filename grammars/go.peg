@@ -54,7 +54,8 @@ TypeParamDecl    <- Identifier TypeConstraint?
 TypeConstraint   <- TypeElem
 
 FunctionDecl     <- FUNC Identifier TypeParameters? Signature FunctionBody?
-MethodDecl       <- FUNC Receiver MethodName Signature FunctionBody?
+// Permit method type parameters for tolerant parsing, as newer go/parser does.
+MethodDecl       <- FUNC Receiver MethodName TypeParameters? Signature FunctionBody?
 MethodName       <- Identifier
 Receiver         <- Parameters
 FunctionBody     <- Block
@@ -77,7 +78,7 @@ TypeLit <- ArrayType
          / ChannelType
 
 ArrayType   <- LBRACK ArrayLength RBRACK ElementType
-ArrayLength <- Expression
+ArrayLength <- ELLIPSIS / Expression
 ElementType <- Type
 PointerType <- STAR Type
 SliceType   <- LBRACK RBRACK ElementType
@@ -262,7 +263,7 @@ Element <- Expression / LiteralValue
 // Lexical rules
 
 Identifier <- !Keyword Letter IdentCont* Spacing
-Letter <- [a-zA-Z_] / [\u{80}-\u{FFFF}]
+Letter <- [a-zA-Z_] / [\u{80}-\u{10FFFF}]
 IdentCont <- Letter / Digit
 Digit <- [0-9]
 
@@ -293,19 +294,19 @@ Keyword <- ('break'
           / 'var') !IdentCont
 
 IntLit <- (BinaryLit / HexLit / OctalLit / DecimalLit) Spacing
-DecimalLit <- '0' / [1-9] ([_]* Digit)*
-BinaryLit <- ('0b' / '0B') [_]? [01] ([_]* [01])*
-OctalLit <- ('0o' / '0O') [_]? [0-7] ([_]* [0-7])*
-         / '0' ([_]* [0-7])+
+DecimalLit <- '0' / [1-9] ([_]? Digit)*
+BinaryLit <- ('0b' / '0B') [_]? [01] ([_]? [01])*
+OctalLit <- ('0o' / '0O') [_]? [0-7] ([_]? [0-7])*
+         / '0' ([_]? [0-7])+
 HexLit <- ('0x' / '0X') [_]? HexDigits
-HexDigits <- HexDigit ([_]* HexDigit)*
+HexDigits <- HexDigit ([_]? HexDigit)*
 HexDigit <- [0-9a-fA-F]
 
 FloatLit <- (DecFloatLit / HexFloatLit) Spacing
 DecFloatLit <- DecimalDigits '.' DecimalDigits? Exponent?
              / '.' DecimalDigits Exponent?
              / DecimalDigits Exponent
-DecimalDigits <- Digit ([_]* Digit)*
+DecimalDigits <- Digit ([_]? Digit)*
 Exponent <- [eE] [+\-]? DecimalDigits
 HexFloatLit <- HexMantissa [pP] [+\-]? DecimalDigits
 HexMantissa <- ('0x' / '0X') HexDigits? '.' HexDigits / HexLit '.'?

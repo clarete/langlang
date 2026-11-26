@@ -132,12 +132,8 @@ var unicodePropCases = []regexCase{
 	{`\P{^Braille}`, true},
 	{`[\p{^Braille}]`, true},
 	{`[\P{^Braille}]`, true},
-	{`\p{Uppercase_Letter}`, true},
-	{`\p{upper case-let ter}`, true},
-	{`\p{__upper case-let ter}`, true},
 	{`\p{Canadian_Aboriginal}`, true},
 	{`\p{^Any}`, true},
-	{`\p{^Assigned}`, true},
 }
 
 var anchorCases = []regexCase{
@@ -150,9 +146,7 @@ var specialGroupCases = []regexCase{
 	{`(?:abc)`, true},
 	{`(?i)abc`, true},
 	{`(?P<name>abc)`, true},
-	{`(?<name>abc)`, true},
 	{`(?P<1>abc)`, true},
-	{`(?<1>abc)`, true},
 	{`(?i:abc)`, true},
 	{`(?-s:.)`, true},
 	{`(?-s:.+)`, true},
@@ -250,6 +244,29 @@ func TestRegexGrammarDifferential(t *testing.T) {
 					}
 				})
 			}
+		})
+	}
+}
+
+// These forms are accepted by the grammar, but regexp/syntax support varies
+// across Go versions. Check them independently so older Go versions still
+// exercise the grammar without serving as the reference parser for these forms.
+func TestRegexGrammarExtendedSyntax(t *testing.T) {
+	matcher, err := langlang.MatcherFromFilePath(grammarPath)
+	require.NoError(t, err)
+
+	for _, pattern := range []string{
+		`\p{Uppercase_Letter}`,
+		`\p{upper case-let ter}`,
+		`\p{__upper case-let ter}`,
+		`\p{^Assigned}`,
+		`(?<name>abc)`,
+		`(?<1>abc)`,
+	} {
+		t.Run(pattern, func(t *testing.T) {
+			_, n, err := matcher.Match([]byte(pattern))
+			require.NoError(t, err)
+			require.Equal(t, len(pattern), n)
 		})
 	}
 }

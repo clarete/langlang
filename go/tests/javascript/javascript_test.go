@@ -145,16 +145,16 @@ func TestJavaScriptES2015BackwardCompatES5(t *testing.T) {
 }
 
 func TestJavaScriptES5RealWorldLibraries(t *testing.T) {
-	realWorldTestdataDir := download(realWorldES5Files)
-	defer os.RemoveAll(realWorldTestdataDir)
+	realWorldTestdataDir, cleanup := download(realWorldES5Files)
+	defer cleanup()
 	matcher, err := langlang.MatcherFromFilePath(grammarES5Path)
 	require.NoError(t, err)
 	runNamedFiles(t, matcher, realWorldTestdataDir, realWorldES5Files)
 }
 
 func TestJavaScriptES2015RealWorldLibraries(t *testing.T) {
-	realWorldTestdataDir := download(realWorldES2015Files)
-	defer os.RemoveAll(realWorldTestdataDir)
+	realWorldTestdataDir, cleanup := download(realWorldES2015Files)
+	defer cleanup()
 	matcher, err := langlang.MatcherFromFilePath(grammarESNextPath)
 	require.NoError(t, err)
 	runNamedFiles(t, matcher, realWorldTestdataDir, realWorldES2015Files)
@@ -218,9 +218,31 @@ func TestJavaScriptES2015TargetedSnippets(t *testing.T) {
 	}
 }
 
-func download(files []string) string {
+func TestJavaScriptDownloadCleanup(t *testing.T) {
+	previousCacheDir := *corpus.CorpusCacheDir
+	t.Cleanup(func() { *corpus.CorpusCacheDir = previousCacheDir })
+
+	cacheRoot := t.TempDir()
+	*corpus.CorpusCacheDir = cacheRoot
+	cachedDir, cleanup := download(nil)
+	require.Equal(t, filepath.Join(cacheRoot, "javascript"), cachedDir)
+	marker := filepath.Join(cachedDir, "fixture.js")
+	require.NoError(t, os.WriteFile(marker, []byte("const x = 1;"), 0644))
+	cleanup()
+	require.FileExists(t, marker)
+
+	*corpus.CorpusCacheDir = ""
+	temporaryDir, cleanup := download(nil)
+	require.DirExists(t, temporaryDir)
+	cleanup()
+	_, err := os.Stat(temporaryDir)
+	require.ErrorIs(t, err, os.ErrNotExist)
+}
+
+func download(files []string) (string, func()) {
 	flag.Parse()
 	var destDir string
+	cleanup := func() {}
 	if cacheDir, ok := corpus.CorpusCacheDirExpanded(); ok {
 		destDir = filepath.Join(cacheDir, "javascript")
 		if err := os.MkdirAll(destDir, 0755); err != nil {
@@ -233,6 +255,7 @@ func download(files []string) string {
 		if err != nil {
 			log.Fatal(err)
 		}
+		cleanup = func() { _ = os.RemoveAll(destDir) }
 		fmt.Println("Temp dir name:", destDir)
 	}
 
@@ -283,7 +306,7 @@ func download(files []string) string {
 	}
 	fmt.Printf("Done. Fixtures in %s\n", destDir)
 
-	return destDir
+	return destDir, cleanup
 }
 
 func runNamedFiles(t *testing.T, matcher langlang.Matcher, dir string, files []string) {

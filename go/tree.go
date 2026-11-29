@@ -30,42 +30,83 @@ func (nt NodeType) String() string {
 	}
 }
 
-type node struct {
-	typ       NodeType
-	start     int
-	end       int
-	nameID    int32
-	childID   int32
-	messageID int32
-}
+const noChild = ^NodeID(0)
+
+type childRange struct{ start, end int32 }
+type errorInfo struct{ label, message int32 }
 
 type tree struct {
-	nodes       []node
+	// NodeID indexes each column. Traversals that only need the kind
+	// and edges never have to load source positions.
+	types  []NodeType
+	starts []int
+	ends   []int
+	names  []int32  // rule ID, or an index into errors for recovery nodes
+	links  []NodeID // child ID, or an index into childRanges for sequences
+
 	children    []NodeID
-	childRanges []struct{ start, end int32 }
+	childRanges []childRange
+	errors      []errorInfo
 	strs        []string
 	input       []byte
 	root        NodeID
 	posView     *posIndex
 }
 
+func newTree(capacity int) *tree {
+	return &tree{
+		types:       make([]NodeType, 0, capacity),
+		starts:      make([]int, 0, capacity),
+		ends:        make([]int, 0, capacity),
+		names:       make([]int32, 0, capacity),
+		links:       make([]NodeID, 0, capacity),
+		children:    make([]NodeID, 0, capacity),
+		childRanges: make([]childRange, 0, capacity/4),
+	}
+}
+
 func (t *tree) bindInput(input []byte)    { t.input = input }
 func (t *tree) bindStrings(strs []string) { t.strs = strs }
 func (t *tree) reset() {
-	t.nodes = t.nodes[:0]
+	t.types = t.types[:0]
+	t.starts = t.starts[:0]
+	t.ends = t.ends[:0]
+	t.names = t.names[:0]
+	t.links = t.links[:0]
 	t.children = t.children[:0]
 	t.childRanges = t.childRanges[:0]
+	t.errors = t.errors[:0]
 	t.posView = nil
-	t.root = 0
+	t.root = noChild
 }
 
-func (t *tree) Root() (NodeID, bool)                { return t.root, int(t.root) < len(t.nodes) }
-func (t *tree) SetRoot(id NodeID)                   { t.root = id }
-func (t *tree) Type(id NodeID) NodeType             { return t.nodes[id].typ }
-func (t *tree) MessageID(id NodeID) int32           { return t.nodes[id].messageID }
-func (t *tree) Message(id NodeID) string            { return t.strs[t.MessageID(id)] }
-func (t *tree) NameID(id NodeID) int32              { return t.nodes[id].nameID }
-func (t *tree) Name(id NodeID) string               { return t.strs[t.NameID(id)] }
+func (t *tree) Root() (NodeID, bool)    { return t.root, t.root < NodeID(len(t.types)) }
+func (t *tree) SetRoot(id NodeID)       { t.root = id }
+func (t *tree) Type(id NodeID) NodeType { return t.types[id] }
+func (t *tree) MessageID(id NodeID) int32 {
+	if t.types[id] == NodeType_Error {
+		return t.errors[t.names[id]].message
+	}
+	return -1
+}
+func (t *tree) Message(id NodeID) string {
+	if msg := t.MessageID(id); msg >= 0 {
+		return t.strs[msg]
+	}
+	return ""
+}
+func (t *tree) NameID(id NodeID) int32 {
+	if t.types[id] == NodeType_Error {
+		return t.errors[t.names[id]].label
+	}
+	return t.names[id]
+}
+func (t *tree) Name(id NodeID) string {
+	if name := t.NameID(id); name >= 0 {
+		return t.strs[name]
+	}
+	return ""
+}
 func (t *tree) IsType(id NodeID, typ NodeType) bool { return t.Type(id) == typ }
 func (t *tree) IsNamed(id NodeID, nameID int32) bool {
 	return t.Type(id) == NodeType_Node && t.NameID(id) == nameID
@@ -78,10 +119,9 @@ func (t *tree) Location(cursor int) Location {
 
 func (t *tree) Span(id NodeID) Span {
 	t.ensurePosView()
-	n := &t.nodes[id]
 	return Span{
-		Start: t.posView.LocationAt(n.start),
-		End:   t.posView.LocationAt(n.end),
+		Start: t.posView.LocationAt(t.starts[id]),
+		End:   t.posView.LocationAt(t.ends[id]),
 	}
 }
 
@@ -97,161 +137,94 @@ func (t *tree) ensurePosView() {
 }
 
 func (t *tree) Children(id NodeID) []NodeID {
-	n := &t.nodes[id]
-	if n.childID == -1 {
+	link := t.links[id]
+	if link == noChild {
 		return nil
 	}
-	if n.typ == NodeType_Node || n.typ == NodeType_Error {
-		return []NodeID{NodeID(n.childID)}
+	if t.types[id] == NodeType_Sequence {
+		cr := t.childRanges[link]
+		return t.children[cr.start:cr.end:cr.end]
 	}
-	if n.typ == NodeType_Sequence {
-		cr := t.childRanges[n.childID]
-		return t.children[cr.start:cr.end]
-	}
-	return nil
+	return t.links[id : id+1 : id+1]
 }
 
 func (t *tree) Child(id NodeID) (NodeID, bool) {
-	childID := t.nodes[id].childID
-	if childID == -1 {
+	child := t.links[id]
+	if child == noChild || t.types[id] == NodeType_Sequence {
 		return 0, false
 	}
-	return NodeID(childID), true
+	return child, true
 }
 
 func (t *tree) Copy() Tree {
-	// Mostly here to prevent incorrect usage.  User can try to
-	// use the tree without checking for errors, and in that case,
-	// it's better for the panic to come from their code, instead
-	// of the library's.
 	if t == nil {
 		return nil
 	}
-
-	// Clone arena-backed slices so future VM resets/matches can't
-	// mutate the snapshot:
-	var (
-		nodes       = make([]node, len(t.nodes))
-		children    = make([]NodeID, len(t.children))
-		childRanges = make([]struct{ start, end int32 }, len(t.childRanges))
-	)
-	copy(nodes, t.nodes)
-	copy(children, t.children)
-	copy(childRanges, t.childRanges)
-
-	// Forward borrowed objects: strings table is immutable (comes
-	// from the Bytecode), and input is borrowed.
+	// The string table and input are borrowed. The VM may reuse
+	// every other slice on the next match.
 	return &tree{
-		nodes:       nodes,
-		children:    children,
-		childRanges: childRanges,
+		types:       append([]NodeType(nil), t.types...),
+		starts:      append([]int(nil), t.starts...),
+		ends:        append([]int(nil), t.ends...),
+		names:       append([]int32(nil), t.names...),
+		links:       append([]NodeID(nil), t.links...),
+		children:    append([]NodeID(nil), t.children...),
+		childRanges: append([]childRange(nil), t.childRanges...),
+		errors:      append([]errorInfo(nil), t.errors...),
 		strs:        t.strs,
 		input:       t.input,
 		root:        t.root,
 	}
 }
 
-func (t *tree) AddString(start, end int) NodeID {
-	id := NodeID(len(t.nodes))
-	t.nodes = append(t.nodes, node{
-		typ:       NodeType_String,
-		start:     start,
-		end:       end,
-		nameID:    -1,
-		childID:   -1,
-		messageID: -1,
-	})
+func (t *tree) add(typ NodeType, name int32, link NodeID, start, end int) NodeID {
+	id := NodeID(len(t.types))
+	t.types = append(t.types, typ)
+	t.starts = append(t.starts, start)
+	t.ends = append(t.ends, end)
+	t.names = append(t.names, name)
+	t.links = append(t.links, link)
 	return id
+}
+
+func (t *tree) AddString(start, end int) NodeID {
+	return t.add(NodeType_String, -1, noChild, start, end)
 }
 
 func (t *tree) AddSequence(children []NodeID, start, end int) NodeID {
-	id := NodeID(len(t.nodes))
-	childRangeID := int32(-1)
+	link := noChild
 	if len(children) > 0 {
-		childRangeID = int32(len(t.childRanges))
-		childStart := int32(len(t.children))
+		link = NodeID(len(t.childRanges))
+		first := int32(len(t.children))
 		t.children = append(t.children, children...)
-		childEnd := int32(len(t.children))
-		t.childRanges = append(t.childRanges, struct{ start, end int32 }{childStart, childEnd})
+		t.childRanges = append(t.childRanges, childRange{first, int32(len(t.children))})
 	}
-	t.nodes = append(t.nodes, node{
-		typ:       NodeType_Sequence,
-		start:     start,
-		end:       end,
-		childID:   childRangeID,
-		nameID:    -1,
-		messageID: -1,
-	})
-	return id
+	return t.add(NodeType_Sequence, -1, link, start, end)
 }
 
 func (t *tree) AddNode(nameID int32, child NodeID, start, end int) NodeID {
-	id := NodeID(len(t.nodes))
-	t.nodes = append(t.nodes, node{
-		typ:       NodeType_Node,
-		start:     start,
-		end:       end,
-		nameID:    nameID,
-		childID:   int32(child),
-		messageID: -1,
-	})
-	return id
+	return t.add(NodeType_Node, nameID, child, start, end)
 }
 
-// AddNamedString creates a string node wrapped in a named node in one
-// call to reduce overhead when capturing non-terminal nodes that
-// contain only a string.
 func (t *tree) AddNamedString(nameID int32, start, end int) NodeID {
-	stringID := NodeID(len(t.nodes))
-	t.nodes = append(t.nodes, node{
-		typ:       NodeType_String,
-		start:     start,
-		end:       end,
-		nameID:    -1,
-		childID:   -1,
-		messageID: -1,
-	}, node{
-		typ:       NodeType_Node,
-		start:     start,
-		end:       end,
-		nameID:    nameID,
-		childID:   int32(stringID),
-		messageID: -1,
-	})
-	return stringID + 1
+	return t.AddNode(nameID, t.AddString(start, end), start, end)
 }
 
 func (t *tree) AddError(labelID, messageID int32, start, end int) NodeID {
-	id := NodeID(len(t.nodes))
-	t.nodes = append(t.nodes, node{
-		typ:       NodeType_Error,
-		start:     start,
-		end:       end,
-		nameID:    labelID,
-		childID:   -1,
-		messageID: messageID,
-	})
-	return id
+	return t.AddErrorWithChild(labelID, messageID, noChild, start, end)
 }
 
 func (t *tree) AddErrorWithChild(labelID, messageID int32, childID NodeID, start, end int) NodeID {
-	id := NodeID(len(t.nodes))
-	t.nodes = append(t.nodes, node{
-		typ:       NodeType_Error,
-		start:     start,
-		end:       end,
-		nameID:    labelID,
-		childID:   int32(childID),
-		messageID: messageID,
-	})
-	return id
+	idx := int32(len(t.errors))
+	t.errors = append(t.errors, errorInfo{labelID, messageID})
+	return t.add(NodeType_Error, idx, childID, start, end)
 }
 
 func (t *tree) Visit(id NodeID, fn func(NodeID) bool) {
 	if !fn(id) {
 		return
 	}
-	switch t.nodes[id].typ {
+	switch t.types[id] {
 	case NodeType_Sequence:
 		for _, child := range t.Children(id) {
 			t.Visit(child, fn)
@@ -264,11 +237,9 @@ func (t *tree) Visit(id NodeID, fn func(NodeID) bool) {
 }
 
 func (t *tree) Text(id NodeID) string {
-	n := &t.nodes[id]
-
-	switch n.typ {
+	switch t.types[id] {
 	case NodeType_String:
-		return string(t.input[n.start:n.end])
+		return string(t.input[t.starts[id]:t.ends[id]])
 
 	case NodeType_Sequence:
 		var b strings.Builder
@@ -289,7 +260,7 @@ func (t *tree) Text(id NodeID) string {
 		}
 		return fmt.Sprintf("error[%s]", t.Name(id))
 	default:
-		panic(fmt.Sprintf("Unknown node type: %T", n.typ))
+		panic(fmt.Sprintf("Unknown node type: %v", t.types[id]))
 	}
 }
 
@@ -331,12 +302,11 @@ func newPrettyPrinter(tree *tree, input []byte, format FormatFunc[FormatToken]) 
 }
 
 func (vi *prettyPrinter) visit(id NodeID) {
-	n := &vi.tree.nodes[id]
 	s := vi.tree.Span(id)
 
-	switch n.typ {
+	switch vi.tree.Type(id) {
 	case NodeType_String:
-		text := string(vi.input[n.start:n.end])
+		text := string(vi.input[vi.tree.starts[id]:vi.tree.ends[id]])
 		escaped := strconv.Quote(text)
 		vi.write(vi.format(escaped, FormatToken_Literal))
 		vi.write(vi.format(fmt.Sprintf(" (%s)", s.String()), FormatToken_Range))

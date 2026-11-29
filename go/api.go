@@ -165,6 +165,7 @@ type Tree interface {
 	// NodeType_Sequence, this is the list of child nodes. For
 	// NodeType_Node and NodeType_Error, returns a single-element
 	// slice. Returns nil for NodeType_String or childless nodes.
+	// The slice is borrowed from the tree and must not be modified.
 	Children(NodeID) []NodeID
 
 	// Text extracts the matched substring from the original

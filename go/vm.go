@@ -233,11 +233,7 @@ const (
 )
 
 func NewVirtualMachine(bytecode *Bytecode) *virtualMachine {
-	tr := &tree{
-		nodes:       make([]node, 0, 256),
-		children:    make([]NodeID, 0, 512),
-		childRanges: make([]struct{ start, end int32 }, 0, 256),
-	}
+	tr := newTree(256)
 	stk := &stack{
 		frames:    make([]frame, 0, 256),
 		nodeArena: make([]NodeID, 0, 256),
